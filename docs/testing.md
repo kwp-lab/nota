@@ -360,11 +360,15 @@ Automated coverage for Settings must include:
 - paired shortcut draft submission on blur or Enter, whitespace trimming,
   conflict feedback without replacing the effective pair, disabled shortcuts,
   and no shortcut re-registration for unrelated settings writes;
-- ASR and LLM Provider API-key keep/replace/clear, unsaved-draft connection
-  testing, model discovery and manual fallback, explicit save/delete, default
-  cleanup and first-valid default selection;
-- DashScope editable API root with associated guidance, fixed model, no model
-  discovery, and temporary upload disclosure;
+- model-provider API-key keep/replace/clear and masking, model tests against
+  the unsaved provider draft, model discovery and manual fallback, explicit
+  save/delete with Rust's deletion errors, same-key hints, and first-ready
+  model selection for an empty feature setting;
+- grouped feature-model selects that list only models of the right type and
+  disable models of providers missing a required key;
+- DashScope editable API root with associated guidance, fixed speech model,
+  no speech model discovery, a text model on the same provider, and temporary
+  upload disclosure;
 - built-in template read-only behavior and copying, custom-template create,
   save, revision update, archive, load failures, and dirty-editor navigation
   protection;
@@ -376,6 +380,14 @@ Manual visual acceptance covers `1280×800` and `980×640`, Windows `125%`
 scaling, Chinese long text, keyboard navigation and focus, plus disabled,
 loading, empty-list, and error states. The category navigation must remain
 visible and the workspace must not scroll horizontally.
+
+Rust coverage for model providers includes one DashScope provider resolving a
+speech and a text model with one key, model-type limits per provider type,
+immutable provider and model types, key keep/replace/clear, probe credentials,
+feature-model type checks, blocked deletion by feature settings, active jobs,
+and voiceprints, and the legacy migration: id preservation, default mapping,
+`ai_document_versions` foreign-key retargeting, the backup file, an id
+collision between legacy tables, and rollback that keeps the legacy tables.
 
 ## Diagnostic Logging Regression Matrix
 

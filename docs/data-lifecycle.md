@@ -92,18 +92,19 @@ Rust considers only completed version paths and deletes a file only when its
 Nota YAML document and version identities still match the ledger. It must not
 delete failed-attempt reservations, replaced files, or search for moved files.
 
-### `asr_providers`
+### `model_providers` and `provider_models`
 
-Stores provider kind, normalized base URL, model id, and API key. Provider lists
-and settings exposed to React return only `has_api_key`; they do not return the
-stored key.
+`model_providers` stores the provider type, name, endpoint normalized for its
+type, and API key. `provider_models` stores each model's type (`speech` or
+`text`), model ID, and, for text models, the input-token budget and maximum
+output tokens; deleting a provider cascades its models. Provider lists exposed
+to React return `has_api_key` and the names of providers sharing the same key;
+they never return the stored key.
 
-### `llm_providers`
-
-Stores provider kind, normalized API root, model id, local input-token budget,
-maximum output tokens, and API key. Provider lists exposed to React return only
-`has_api_key`. Native OpenAI rows always use the Nota-owned OpenAI API root;
-compatible rows retain the user-configured HTTP or HTTPS root.
+The settings keys `transcription_model_id` and `ai_document_model_id`
+reference models. `voiceprint_provider_id` references a Nota ASR Server
+provider. Deleting a referenced model or provider, or one used by a queued or
+running job, is rejected. See [`model-providers.md`](model-providers.md).
 
 ### `ai_templates`
 
@@ -358,6 +359,15 @@ EXISTS`, a recording-delete cascade and generation-scoped primary key. It does
 not rebuild or reclassify legacy person/link/sample rows. Historical zero-sample
 people remain intact. Both manual and analyzed save requests validate their
 generation before changing data. No audio or transcript segments are rewritten.
+
+The model-provider migration runs once when `asr_providers` or
+`llm_providers` exists. It first writes
+`<database>.before-model-providers.bak` with `VACUUM INTO`, then in one
+transaction turns each legacy row into a provider with the same id plus one
+model, maps the two default-provider settings to model settings, rebuilds
+`ai_document_versions` so its provider foreign key references
+`model_providers`, and drops the legacy tables. Any failure rolls back and
+keeps the legacy tables. History snapshots are not rewritten.
 
 Rust and TypeScript serialization names are part of the Tauri IPC contract.
 Changing a field requires updating both sides and adding migration or default

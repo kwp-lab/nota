@@ -1,4 +1,6 @@
 import { Bot, ShieldCheck, Wifi } from "lucide-react";
+import { findModel, modelsOfType } from "../../../modelProviders";
+import { ModelOptions } from "../../ModelOptions";
 import type { SettingsController } from "../hooks/useSettingsController";
 import { SelectControl, SettingsCard, SettingsPageHeader, SettingsSection } from "../SettingsPrimitives";
 import type { SettingsModel } from "../types";
@@ -8,48 +10,48 @@ export function TranscriptionSettingsPage(props: {
   controller: SettingsController;
   onManageProviders: () => void;
 }) {
-  const activeProvider = props.model.asrProviders.find(
-    (provider) => provider.id === props.model.settings.activeAsrProviderId,
-  );
+  const providers = props.model.modelProviders;
+  const active = findModel(providers, props.model.settings.transcriptionModelId);
+  const speechModels = modelsOfType(providers, "speech");
 
   return (
     <div className="settings-preference-page">
       <SettingsPageHeader
         title="语音转写"
-        description="选择默认转写行为与服务。"
+        description="选择默认转写模型与转写行为。"
       />
       <SettingsSection title="默认行为">
         <SettingsCard
           icon={<Bot size={17} />}
-          title="默认转写服务"
-          description={activeProvider
-            ? `${activeProvider.baseUrl} · ${activeProvider.modelId}`
-            : "未选择服务时仍可正常录音"}
+          title="默认转写模型"
+          description={active
+            ? `${active.provider.name} · ${active.model.modelId}`
+            : speechModels.length
+              ? "未选择模型时仍可正常录音"
+              : "尚未添加语音模型，未选择模型时仍可正常录音"}
         >
           <SelectControl
-            aria-label="默认语音转写服务"
-            value={props.model.settings.activeAsrProviderId ?? ""}
+            aria-label="默认转写模型"
+            disabled={!speechModels.length}
+            value={props.model.settings.transcriptionModelId ?? ""}
             onChange={(event) => void props.controller
-              .setActiveAsrProvider(event.target.value || null)
+              .setFeatureModel("transcription", event.target.value || null)
               .catch(() => undefined)}
           >
-            <option value="">未选择</option>
-            {props.model.asrProviders.map((provider) => (
-              <option key={provider.id} value={provider.id}>{provider.name}</option>
-            ))}
+            <ModelOptions providers={providers} modelType="speech" emptyLabel="未选择" />
           </SelectControl>
         </SettingsCard>
         <SettingsCard
           icon={<Wifi size={17} />}
           title="录音结束后自动转写"
-          description={activeProvider?.kind === "dashScope"
+          description={active?.provider.kind === "dashScope"
             ? "停止并保存后会上传完整录音至阿里云；录音进行中不会上传。"
             : "仅在停止并保存后开始；录音进行中不会上传。"}
         >
           <input
             type="checkbox"
             aria-label="录音结束后自动转写"
-            disabled={!activeProvider}
+            disabled={!active}
             checked={props.model.settings.autoTranscribe}
             onChange={(event) => void props.controller
               .savePatch({ autoTranscribe: event.target.checked })
@@ -57,17 +59,17 @@ export function TranscriptionSettingsPage(props: {
           />
         </SettingsCard>
       </SettingsSection>
-      <SettingsSection title="服务">
+      <SettingsSection title="模型">
         <SettingsCard
           icon={<Bot size={17} />}
-          title="管理转写服务"
-          description={`${props.model.asrProviders.length} 个服务${activeProvider ? ` · ${activeProvider.name} 当前启用` : ""}`}
+          title="管理模型供应商"
+          description={`${speechModels.length} 个语音模型`}
           onClick={props.onManageProviders}
         />
       </SettingsSection>
       <div className="settings-privacy-note">
         <ShieldCheck size={17} />
-        <span>只有手动开始转写或开启自动转写后，录音才会发送到所选服务。</span>
+        <span>只有手动开始转写或开启自动转写后，录音才会发送到所选模型的供应商。</span>
       </div>
     </div>
   );

@@ -162,7 +162,11 @@ instructions.
 ## Provider Boundary
 
 Rust owns provider credentials and all LLM HTTP requests. React receives
-provider metadata and `hasApiKey`, never the stored key. Technical logs must not
+provider metadata and `hasApiKey`, never the stored key. A generation uses a
+text model from [model providers](model-providers.md): the dialog offers one
+grouped select of ready text models, defaults to the AI document model, and
+checks the selected model's input-token budget. Free-text model IDs are not
+accepted at generation time. Technical logs must not
 contain credentials, prompt bodies, transcript content, or model output.
 
 - Responses API providers use the user-configured API root (OpenAI's

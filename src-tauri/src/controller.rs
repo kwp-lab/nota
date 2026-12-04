@@ -1,13 +1,12 @@
 use crate::ai::{
     AiManager, document_file_matches_identity, find_moved_document_version,
-    list_models as list_llm_provider_models, normalize_provider_base_url,
-    preview_generation_request, read_document_content, relink_document_version,
-    test_connection as test_llm_connection,
+    list_models as list_llm_provider_models, preview_generation_request, read_document_content,
+    relink_document_version, test_connection as test_llm_connection,
 };
 use crate::asr::{
     AsrManager, clean_stale_temporary_chunks, list_models as list_provider_models,
-    normalize_provider_base_url as normalize_asr_provider_base_url, remove_temporary_chunks,
-    test_connection, transcription_options as resolve_transcription_options,
+    remove_temporary_chunks, test_connection,
+    transcription_options as resolve_transcription_options,
 };
 use crate::audio::{
     AudioMixer, AudioPacket, CaptureEvent, CaptureHandle, CaptureSource, OpusOggWriter,
@@ -1995,39 +1994,42 @@ async fn quit_application(
     Ok(())
 }
 
-#[tauri::command]
-fn list_asr_providers(state: State<AppState>) -> std::result::Result<Vec<AsrProvider>, String> {
-    command_result(state.storage.list_asr_providers())
+fn speech_connection_test(result: AsrConnectionTest) -> ModelConnectionTest {
+    ModelConnectionTest {
+        reachable: result.reachable,
+        level: result.level,
+        message: result.message,
+        models: result
+            .models
+            .into_iter()
+            .map(|model| DiscoveredModel {
+                id: model.id,
+                owned_by: model.owned_by,
+                ready: model.ready,
+            })
+            .collect(),
+        device: result.device,
+    }
 }
 
 #[tauri::command]
-fn save_asr_provider(
+fn list_model_providers(state: State<AppState>) -> std::result::Result<Vec<ModelProvider>, String> {
+    command_result(state.storage.list_model_providers())
+}
+
+#[tauri::command]
+fn save_model_provider(
     state: State<AppState>,
-    mut request: SaveAsrProviderRequest,
-) -> std::result::Result<AsrProvider, String> {
+    request: SaveModelProviderRequest,
+) -> std::result::Result<ModelProvider, String> {
     command_result((|| {
-        if request.name.trim().is_empty() {
-            bail!("服务名称不能为空");
-        }
-        if request.model_id.trim().is_empty() {
-            bail!("模型 ID 不能为空");
-        }
-        request.name = request.name.trim().to_owned();
-        request.model_id = request.model_id.trim().to_owned();
-        request.base_url = normalize_asr_provider_base_url(request.kind, &request.base_url)?;
-        if request.kind == AsrProviderKind::DashScope
-            && request.model_id != "qwen-audio-3.0-asr-flash-filetrans"
-        {
-            bail!("DashScope 当前仅支持 qwen-audio-3.0-asr-flash-filetrans 模型");
-        }
-        let provider = state.storage.save_asr_provider(request)?;
+        let provider = state.storage.save_model_provider(request)?;
         logging::info(
             "settings",
-            "asr_provider_saved",
+            "model_provider_saved",
             &[
                 Field::text(FieldKey::ProviderId, provider.id.as_str()),
                 Field::text(FieldKey::ProviderKind, provider.kind.as_str()),
-                Field::text(FieldKey::ModelId, provider.model_id.as_str()),
             ],
         );
         Ok(provider)
@@ -2035,12 +2037,12 @@ fn save_asr_provider(
 }
 
 #[tauri::command]
-fn delete_asr_provider(state: State<AppState>, id: String) -> std::result::Result<(), String> {
+fn delete_model_provider(state: State<AppState>, id: String) -> std::result::Result<(), String> {
     command_result((|| {
-        state.storage.delete_asr_provider(&id)?;
+        state.storage.delete_model_provider(&id)?;
         logging::info(
             "settings",
-            "asr_provider_deleted",
+            "model_provider_deleted",
             &[Field::text(FieldKey::ProviderId, id)],
         );
         Ok(())
@@ -2048,34 +2050,77 @@ fn delete_asr_provider(state: State<AppState>, id: String) -> std::result::Resul
 }
 
 #[tauri::command]
-fn set_active_asr_provider(
+fn save_provider_model(
     state: State<AppState>,
-    id: Option<String>,
-) -> std::result::Result<AppSettings, String> {
+    request: SaveProviderModelRequest,
+) -> std::result::Result<ProviderModel, String> {
     command_result((|| {
-        if let Some(provider_id) = id.as_deref() {
-            state.storage.find_asr_provider(provider_id)?;
-        }
-        let mut settings = state.storage.settings()?;
-        settings.active_asr_provider_id = id.filter(|value| !value.trim().is_empty());
-        if settings.active_asr_provider_id.is_none() {
-            settings.auto_transcribe = false;
-        }
-        state.storage.save_settings(&settings)?;
-        Ok(settings)
+        let model = state.storage.save_provider_model(request)?;
+        logging::info(
+            "settings",
+            "provider_model_saved",
+            &[
+                Field::text(FieldKey::ProviderId, model.provider_id.as_str()),
+                Field::text(FieldKey::ModelId, model.model_id.as_str()),
+                Field::text(FieldKey::Mode, model.model_type.as_str()),
+            ],
+        );
+        Ok(model)
     })())
 }
 
 #[tauri::command]
-async fn test_asr_provider(
+fn delete_provider_model(state: State<AppState>, id: String) -> std::result::Result<(), String> {
+    command_result((|| {
+        let model = state.storage.provider_model(&id)?;
+        state.storage.delete_provider_model(&id)?;
+        logging::info(
+            "settings",
+            "provider_model_deleted",
+            &[
+                Field::text(FieldKey::ProviderId, model.provider_id.as_str()),
+                Field::text(FieldKey::ModelId, model.model_id.as_str()),
+            ],
+        );
+        Ok(())
+    })())
+}
+
+#[tauri::command]
+fn set_feature_model(
+    state: State<AppState>,
+    feature: FeatureModel,
+    model_ref: Option<String>,
+) -> std::result::Result<AppSettings, String> {
+    command_result(
+        state
+            .storage
+            .set_feature_model(feature, model_ref.as_deref()),
+    )
+}
+
+#[tauri::command]
+async fn test_provider_model(
     state: State<'_, AppState>,
-    mut request: AsrProviderProbeRequest,
-) -> std::result::Result<AsrConnectionTest, String> {
+    request: ProviderModelProbeRequest,
+) -> std::result::Result<ModelConnectionTest, String> {
     let storage = Arc::clone(&state.storage);
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        request.base_url = normalize_asr_provider_base_url(request.kind, &request.base_url)?;
-        let credentials = storage.asr_probe_credentials(request)?;
-        test_connection(&credentials)
+    let result = tauri::async_runtime::spawn_blocking(move || match request.model_type {
+        ModelType::Speech => {
+            let credentials = storage.probe_speech_credentials(request)?;
+            test_connection(&credentials).map(speech_connection_test)
+        }
+        ModelType::Text => {
+            let credentials = storage.probe_text_credentials(request)?;
+            let result = test_llm_connection(&credentials)?;
+            Ok(ModelConnectionTest {
+                reachable: result.reachable,
+                level: AsrConnectionLevel::Success,
+                message: result.message,
+                models: Vec::new(),
+                device: None,
+            })
+        }
     })
     .await
     .map_err(|error| format!("连接测试任务异常结束：{error}"))?;
@@ -2083,15 +2128,34 @@ async fn test_asr_provider(
 }
 
 #[tauri::command]
-async fn list_asr_models(
+async fn discover_provider_models(
     state: State<'_, AppState>,
-    mut request: AsrProviderProbeRequest,
-) -> std::result::Result<Vec<AsrModel>, String> {
+    request: ProviderModelProbeRequest,
+) -> std::result::Result<Vec<DiscoveredModel>, String> {
     let storage = Arc::clone(&state.storage);
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        request.base_url = normalize_asr_provider_base_url(request.kind, &request.base_url)?;
-        let credentials = storage.asr_probe_credentials(request)?;
-        list_provider_models(&credentials)
+    let result = tauri::async_runtime::spawn_blocking(move || match request.model_type {
+        ModelType::Speech => {
+            let credentials = storage.probe_speech_credentials(request)?;
+            Ok(list_provider_models(&credentials)?
+                .into_iter()
+                .map(|model| DiscoveredModel {
+                    id: model.id,
+                    owned_by: model.owned_by,
+                    ready: model.ready,
+                })
+                .collect())
+        }
+        ModelType::Text => {
+            let credentials = storage.probe_text_credentials(request)?;
+            Ok(list_llm_provider_models(&credentials)?
+                .into_iter()
+                .map(|model| DiscoveredModel {
+                    id: model.id,
+                    owned_by: model.owned_by,
+                    ready: None,
+                })
+                .collect())
+        }
     })
     .await
     .map_err(|error| format!("读取模型任务异常结束：{error}"))?;
@@ -2101,102 +2165,15 @@ async fn list_asr_models(
 #[tauri::command]
 async fn get_transcription_options(
     state: State<'_, AppState>,
-    provider_id: String,
+    model_ref: String,
 ) -> std::result::Result<TranscriptionOptions, String> {
     let storage = Arc::clone(&state.storage);
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let credentials = storage.find_asr_provider(&provider_id)?;
+        let credentials = storage.speech_credentials(&model_ref)?;
         resolve_transcription_options(&credentials)
     })
     .await
     .map_err(|error| format!("读取转写设置异常结束：{error}"))?;
-    command_result(result)
-}
-
-#[tauri::command]
-fn list_llm_providers(state: State<AppState>) -> std::result::Result<Vec<LlmProvider>, String> {
-    command_result(state.storage.list_llm_providers())
-}
-
-#[tauri::command]
-fn save_llm_provider(
-    state: State<AppState>,
-    mut request: SaveLlmProviderRequest,
-) -> std::result::Result<LlmProvider, String> {
-    command_result((|| {
-        request.base_url = normalize_provider_base_url(request.kind, &request.base_url)?;
-        let provider = state.storage.save_llm_provider(request)?;
-        logging::info(
-            "settings",
-            "llm_provider_saved",
-            &[
-                Field::text(FieldKey::ProviderId, provider.id.as_str()),
-                Field::text(FieldKey::ProviderKind, provider.kind.as_str()),
-                Field::text(FieldKey::ModelId, provider.model_id.as_str()),
-            ],
-        );
-        Ok(provider)
-    })())
-}
-
-#[tauri::command]
-fn delete_llm_provider(state: State<AppState>, id: String) -> std::result::Result<(), String> {
-    command_result((|| {
-        state.storage.delete_llm_provider(&id)?;
-        logging::info(
-            "settings",
-            "llm_provider_deleted",
-            &[Field::text(FieldKey::ProviderId, id)],
-        );
-        Ok(())
-    })())
-}
-
-#[tauri::command]
-fn set_active_llm_provider(
-    state: State<AppState>,
-    id: Option<String>,
-) -> std::result::Result<AppSettings, String> {
-    command_result((|| {
-        if let Some(provider_id) = id.as_deref() {
-            state.storage.find_llm_provider(provider_id)?;
-        }
-        let mut settings = state.storage.settings()?;
-        settings.active_llm_provider_id = id.filter(|value| !value.trim().is_empty());
-        state.storage.save_settings(&settings)?;
-        Ok(settings)
-    })())
-}
-
-#[tauri::command]
-async fn test_llm_provider(
-    state: State<'_, AppState>,
-    mut request: LlmProviderProbeRequest,
-) -> std::result::Result<LlmConnectionTest, String> {
-    let storage = Arc::clone(&state.storage);
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        request.base_url = normalize_provider_base_url(request.kind, &request.base_url)?;
-        let credentials = storage.llm_probe_credentials(request)?;
-        test_llm_connection(&credentials)
-    })
-    .await
-    .map_err(|error| format!("AI 连接测试任务异常结束：{error}"))?;
-    command_result(result)
-}
-
-#[tauri::command]
-async fn list_llm_models(
-    state: State<'_, AppState>,
-    mut request: LlmProviderProbeRequest,
-) -> std::result::Result<Vec<LlmModel>, String> {
-    let storage = Arc::clone(&state.storage);
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        request.base_url = normalize_provider_base_url(request.kind, &request.base_url)?;
-        let credentials = storage.llm_probe_credentials(request)?;
-        list_llm_provider_models(&credentials)
-    })
-    .await
-    .map_err(|error| format!("读取 AI 模型任务异常结束：{error}"))?;
     command_result(result)
 }
 
@@ -2433,23 +2410,23 @@ fn start_transcription(
     app: AppHandle,
     state: State<AppState>,
     recording_id: String,
-    provider_id: Option<String>,
+    model_ref: Option<String>,
     speaker_count: Option<u32>,
     hotword_list_id: Option<String>,
 ) -> std::result::Result<TranscriptionSummary, String> {
     command_result((|| {
-        let provider_id = match provider_id.filter(|value| !value.trim().is_empty()) {
+        let model_ref = match model_ref.filter(|value| !value.trim().is_empty()) {
             Some(value) => value,
             None => state
                 .storage
                 .settings()?
-                .active_asr_provider_id
-                .context("请先在设置中选择默认语音转写服务")?,
+                .transcription_model_id
+                .context("请先在设置中选择默认转写模型")?,
         };
         state.asr.start(
             app,
             &recording_id,
-            &provider_id,
+            &model_ref,
             speaker_count,
             hotword_list_id.as_deref(),
         )
@@ -3279,19 +3256,15 @@ pub fn run_app() {
             delete_recoverable_recording,
             open_microphone_settings,
             open_log_directory,
-            list_asr_providers,
-            save_asr_provider,
-            delete_asr_provider,
-            set_active_asr_provider,
-            test_asr_provider,
-            list_asr_models,
+            list_model_providers,
+            save_model_provider,
+            delete_model_provider,
+            save_provider_model,
+            delete_provider_model,
+            set_feature_model,
+            test_provider_model,
+            discover_provider_models,
             get_transcription_options,
-            list_llm_providers,
-            save_llm_provider,
-            delete_llm_provider,
-            set_active_llm_provider,
-            test_llm_provider,
-            list_llm_models,
             list_ai_templates,
             save_ai_template,
             clone_ai_template,
@@ -3429,11 +3402,11 @@ mod settings_tests {
             shortcuts_enabled: true,
             toggle_shortcut: "Ctrl+Alt+F9".into(),
             stop_shortcut: "Ctrl+Alt+F10".into(),
-            active_asr_provider_id: None,
+            transcription_model_id: None,
             voiceprint_provider_id: None,
             auto_transcribe: false,
             auto_transcribe_hotword_list_id: None,
-            active_llm_provider_id: None,
+            ai_document_model_id: None,
             hidden_capture_executables: Vec::new(),
         }
     }

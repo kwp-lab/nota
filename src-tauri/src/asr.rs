@@ -133,7 +133,7 @@ impl AsrManager {
         &self,
         app: AppHandle,
         recording_id: &str,
-        provider_id: &str,
+        model_ref: &str,
         speaker_count: Option<u32>,
         hotword_list_id: Option<&str>,
     ) -> Result<TranscriptionSummary> {
@@ -143,7 +143,7 @@ impl AsrManager {
             if !Path::new(&recording.path).is_file() {
                 bail!("录音文件不存在或已被移动");
             }
-            let credentials = self.storage.find_asr_provider(provider_id)?;
+            let credentials = self.storage.speech_credentials(model_ref)?;
             let hotword_list = hotword_list_id
                 .filter(|value| !value.trim().is_empty())
                 .map(|id| self.storage.get_hotword_list(id))
@@ -193,7 +193,7 @@ impl AsrManager {
                 "job_queued",
                 &[
                     Field::text(FieldKey::RecordingId, recording_id),
-                    Field::text(FieldKey::ProviderId, provider_id),
+                    Field::text(FieldKey::ProviderId, credentials.provider.id.as_str()),
                     Field::text(FieldKey::ProviderKind, credentials.provider.kind.as_str()),
                     Field::text(FieldKey::ModelId, credentials.provider.model_id.as_str()),
                     Field::number(FieldKey::Generation, generation as u64),

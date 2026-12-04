@@ -510,22 +510,14 @@ fn resolve_generation_provider(
     request: &AiGenerationRequest,
 ) -> Result<LlmProviderCredentials> {
     let settings = storage.settings()?;
-    let provider_id = request
-        .provider_id
+    let model_ref = request
+        .model_ref
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .map(str::to_owned)
-        .or(settings.active_llm_provider_id)
-        .context("请先在设置中配置并选择默认 AI 模型服务")?;
-    let mut provider = storage.find_llm_provider(&provider_id)?;
-    if let Some(model_id) = request
-        .model_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        provider.provider.model_id = model_id.to_owned();
-    }
+        .or(settings.ai_document_model_id)
+        .context("请先在设置中选择默认文档模型")?;
+    let provider = storage.text_credentials(&model_ref)?;
     validate_runtime_provider(&provider)?;
     Ok(provider)
 }

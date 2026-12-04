@@ -246,9 +246,8 @@ callbacks.
 
 `useSettingsController` is the single frontend owner of settings IPC, directory
 selection, Provider/template refresh, ordinary-preference autosave, local
-feedback, and complex-editor dirty state. ASR Provider, LLM Provider, and AI
-template managers use the controller but own their type-specific drafts and
-validation. They save explicitly and must confirm before discarding a changed
+feedback, and complex-editor dirty state. The model-provider manager and the
+AI template manager use the controller but own their drafts and validation. They save explicitly and must confirm before discarding a changed
 draft. Ordinary preference pages never contribute to the global leave guard.
 
 Ordinary settings use optimistic rendering and a serialized, latest-snapshot

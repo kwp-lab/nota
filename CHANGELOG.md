@@ -33,6 +33,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Replaced the separate transcription and AI document service lists with one
+  "模型供应商" settings page. A provider holds the endpoint and API key once
+  and owns any number of speech and text models, so one Alibaba Cloud Model
+  Studio key can serve both transcription and AI documents. 语音转写 and AI 文档
+  now only choose a default model, and the AI generation dialog chooses from
+  saved text models instead of accepting a free-text model ID. Existing
+  services are migrated automatically, one provider and one model each, and
+  the database is backed up first. A model or provider that a feature or a
+  running job still uses can no longer be deleted.
+
 - Transcript sentences now highlight on hover and keyboard focus, and their
   timestamps show a play icon and stronger colors on hover, focus, and press.
   Timestamp buttons are announced as "play from" the given time.

@@ -1,8 +1,7 @@
 import type {
   AppSettings,
-  AsrProvider,
   CaptureTarget,
-  LlmProvider,
+  ModelProvider,
 } from "../../types";
 import type { ToastTone } from "../ToastRegion";
 import type { SettingsController } from "./hooks/useSettingsController";
@@ -11,18 +10,16 @@ export type SettingsRoute =
   | "setup"
   | "recording"
   | "transcription"
-  | "asrProviders"
   | "aiDocuments"
-  | "llmProviders"
   | "aiTemplates"
+  | "modelProviders"
   | "shortcuts"
   | "diagnostics"
   | "about";
 
 export interface SettingsModel {
   settings: AppSettings;
-  asrProviders: AsrProvider[];
-  llmProviders: LlmProvider[];
+  modelProviders: ModelProvider[];
   microphoneCount: number;
   appVersion: string;
   recordingActive: boolean;
@@ -31,8 +28,7 @@ export interface SettingsModel {
 
 export interface SettingsActions {
   onSettingsChange: (settings: AppSettings) => void;
-  onAsrProvidersChange: (providers: AsrProvider[]) => void;
-  onLlmProvidersChange: (providers: LlmProvider[]) => void;
+  onModelProvidersChange: (providers: ModelProvider[]) => void;
   onFirstRunComplete: () => void;
   onEditorDirtyChange: (dirty: boolean) => void;
   onToast: (tone: ToastTone, message: string) => void;
@@ -48,7 +44,6 @@ export interface SettingsWorkspaceProps {
 }
 
 export const parentSettingsRoute = (route: SettingsRoute): SettingsRoute => {
-  if (route === "asrProviders") return "transcription";
-  if (route === "llmProviders" || route === "aiTemplates") return "aiDocuments";
+  if (route === "aiTemplates") return "aiDocuments";
   return route;
 };

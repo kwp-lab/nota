@@ -1,4 +1,5 @@
 import { CheckCircle2, Folder, Mic, Server, ShieldCheck } from "lucide-react";
+import { modelsOfType } from "../../../modelProviders";
 import type { SettingsController } from "../hooks/useSettingsController";
 import { SettingsCard, SettingsPageHeader, SettingsSection } from "../SettingsPrimitives";
 import type { SettingsModel } from "../types";
@@ -9,13 +10,13 @@ export function SetupPage(props: {
   onManageProviders: () => void;
 }) {
   const hasMicrophone = props.model.microphoneCount > 0;
-  const hasProvider = props.model.asrProviders.length > 0;
+  const speechModelCount = modelsOfType(props.model.modelProviders, "speech").length;
 
   return (
     <div className="settings-preference-page settings-setup-page">
       <SettingsPageHeader
         title="开始使用 Nota"
-        description="确认三个基础项目后即可开始录音；转写服务可以稍后配置。"
+        description="确认三个基础项目后即可开始录音；转写模型可以稍后配置。"
       />
       <div className="settings-setup-intro">
         <ShieldCheck size={22} />
@@ -56,12 +57,12 @@ export function SetupPage(props: {
         </SettingsCard>
         <SettingsCard
           icon={<Server size={17} />}
-          title="语音转写服务（可选）"
-          description={hasProvider
-            ? `已配置 ${props.model.asrProviders.length} 个服务`
+          title="语音转写模型（可选）"
+          description={speechModelCount
+            ? `已配置 ${speechModelCount} 个语音模型`
             : "不配置也可以正常录音，之后可随时添加"}
           onClick={props.onManageProviders}
-          ariaLabel="管理语音转写服务"
+          ariaLabel="管理模型供应商"
         />
       </SettingsSection>
 

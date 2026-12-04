@@ -191,8 +191,8 @@ const renderWorkspace = (
       hasProvider
       activeProviderKind={activeProviderKind}
       hasVoiceprintProvider={hasVoiceprintProvider}
-      llmProviders={[]}
-      activeLlmProviderId={null}
+      modelProviders={[]}
+      aiDocumentModelId={null}
       participants={participants}
       {...actions}
     />

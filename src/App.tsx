@@ -19,6 +19,7 @@ import {
   Volume2,
 } from "lucide-react";
 import { api, type UnlistenFn } from "./api";
+import { findModel } from "./modelProviders";
 import {
   captureTargetExecutableName,
   isCaptureTargetHidden,
@@ -47,15 +48,14 @@ import {
 import type {
   AecMode,
   AppSettings,
-  AsrProvider,
   AudioDevice,
   AudioImportBatchSnapshot,
   CaptureSelection,
   CaptureTarget,
   DeviceSelection,
   LevelEvent,
-  LlmProvider,
   HotwordListSummary,
+  ModelProvider,
   ParticipantProfile,
   RecordingItem,
   RecordingSnapshot,
@@ -87,10 +87,10 @@ const defaultSettings: AppSettings = {
   shortcutsEnabled: true,
   toggleShortcut: "Ctrl+Alt+F9",
   stopShortcut: "Ctrl+Alt+F10",
-  activeAsrProviderId: null,
+  transcriptionModelId: null,
   voiceprintProviderId: null,
   autoTranscribe: false,
-  activeLlmProviderId: null,
+  aiDocumentModelId: null,
   hiddenCaptureExecutables: [],
 };
 
@@ -142,12 +142,12 @@ export default function App() {
   const [recordings, setRecordings] = useState<RecordingItem[]>([]);
   const [audioImport, setAudioImport] = useState<AudioImportBatchSnapshot | null>(null);
   const [recoverable, setRecoverable] = useState<RecordingItem[]>([]);
-  const [providers, setProviders] = useState<AsrProvider[]>([]);
+  const [modelProviders, setModelProviders] = useState<ModelProvider[]>([]);
   const [hotwordLists, setHotwordLists] = useState<HotwordListSummary[]>([]);
   const [hotwordLibraryDirty, setHotwordLibraryDirty] = useState(false);
   const [activeTranscriptionOptions, setActiveTranscriptionOptions] = useState<TranscriptionOptions | null>(null);
-  const [llmProviders, setLlmProviders] = useState<LlmProvider[]>([]);
   const [participants, setParticipants] = useState<ParticipantProfile[]>([]);
+  const activeTranscriptionModel = findModel(modelProviders, settings.transcriptionModelId);
   const [participantsLoading, setParticipantsLoading] = useState(false);
   const [page, setPage] = useState<AppPage>("recorder");
   const [selectedRecordingId, setSelectedRecordingId] = useState<string | null>(null);
@@ -305,14 +305,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!settings.activeAsrProviderId || !settings.autoTranscribeHotwordListId) {
+    if (!settings.transcriptionModelId || !settings.autoTranscribeHotwordListId) {
       setActiveTranscriptionOptions(null);
       return;
     }
-    void api.getTranscriptionOptions(settings.activeAsrProviderId)
+    void api.getTranscriptionOptions(settings.transcriptionModelId)
       .then(setActiveTranscriptionOptions)
       .catch(() => setActiveTranscriptionOptions(null));
-  }, [settings.activeAsrProviderId, settings.autoTranscribeHotwordListId]);
+  }, [settings.transcriptionModelId, settings.autoTranscribeHotwordListId]);
 
   const refreshParticipants = useCallback(async () => {
     setParticipantsLoading(true);
@@ -410,13 +410,12 @@ export default function App() {
       api.getSettings(),
       api.getSnapshot(),
       api.getAppVersion().catch(() => "未知"),
-      api.listAsrProviders(),
-      api.listLlmProviders(),
+      api.listModelProviders(),
       api.listParticipants(),
       api.getAudioImportSnapshot(),
       api.listHotwordLists?.() ?? Promise.resolve([]),
     ])
-      .then(async ([targetList, deviceList, savedSettings, current, version, savedProviders, savedLlmProviders, savedParticipants, savedImport, savedHotwordLists]) => {
+      .then(async ([targetList, deviceList, savedSettings, current, version, savedProviders, savedParticipants, savedImport, savedHotwordLists]) => {
         if (!mounted) return;
         applySettings(savedSettings);
         settingsLoadedRef.current = true;
@@ -431,8 +430,7 @@ export default function App() {
         }
         applySnapshot(current);
         setAppVersion(version);
-        setProviders(savedProviders);
-        setLlmProviders(savedLlmProviders);
+        setModelProviders(savedProviders);
         setParticipants(savedParticipants);
         setAudioImport(savedImport);
         setHotwordLists(savedHotwordLists);
@@ -501,14 +499,14 @@ export default function App() {
     const recordingId = snapshot.sessionId;
     void refreshLibrary()
       .then(async () => {
-        if (settings.autoTranscribe && settings.activeAsrProviderId) {
+        if (settings.autoTranscribe && settings.transcriptionModelId) {
           try {
             if (typeof api.listHotwordLists !== "function") {
-              await api.startTranscription(recordingId, settings.activeAsrProviderId, null);
+              await api.startTranscription(recordingId, settings.transcriptionModelId, null);
             } else {
               await api.startTranscription(
                 recordingId,
-                settings.activeAsrProviderId,
+                settings.transcriptionModelId,
                 null,
                 settings.autoTranscribeHotwordListId ?? null,
               );
@@ -531,7 +529,7 @@ export default function App() {
       .catch(showError);
   }, [
     refreshLibrary,
-    settings.activeAsrProviderId,
+    settings.transcriptionModelId,
     settings.autoTranscribe,
     settings.autoTranscribeHotwordListId,
     snapshot.sessionId,
@@ -773,7 +771,7 @@ export default function App() {
     try {
       const summary = await api.startTranscription(
         recordingId,
-        settings.activeAsrProviderId,
+        settings.transcriptionModelId,
         speakerCount,
         hotwordListId,
       );
@@ -901,17 +899,15 @@ export default function App() {
     : null;
   const settingsModel = useMemo(() => ({
     settings,
-    asrProviders: providers,
-    llmProviders,
+    modelProviders,
     microphoneCount: micDevices.length,
     appVersion,
     recordingActive: isActive(snapshot.state),
     captureTargets: targets,
-  }), [appVersion, llmProviders, micDevices.length, providers, settings, snapshot.state, targets]);
+  }), [appVersion, micDevices.length, modelProviders, settings, snapshot.state, targets]);
   const settingsActions = useMemo(() => ({
     onSettingsChange: applySettings,
-    onAsrProvidersChange: setProviders,
-    onLlmProvidersChange: setLlmProviders,
+    onModelProvidersChange: setModelProviders,
     onFirstRunComplete: () => {
       setSettingsRoute("recording");
       setPage("recorder");
@@ -1234,7 +1230,7 @@ export default function App() {
                 <span className="field-error">
                   {activeTranscriptionOptions.hotwords.mode === "serverUpgradeRequired"
                     ? "当前 Nota ASR Server 需要升级后才能使用热词；录音会保存，但自动转写不会启动。"
-                    : "当前 Provider 或模型不支持热词；录音会保存，但自动转写不会启动。"}
+                    : "当前供应商或模型不支持热词；录音会保存，但自动转写不会启动。"}
                 </span>
               )}
               {autoHotwordList && activeTranscriptionOptions?.hotwords.supported
@@ -1307,23 +1303,19 @@ export default function App() {
           transcriptLoading={transcriptLoading}
           recordingActive={isActive(snapshot.state)}
           audioImport={audioImport}
-          hasProvider={providers.some(
-            (provider) => provider.id === settings.activeAsrProviderId,
-          )}
-          activeProviderKind={providers.find(
-            (provider) => provider.id === settings.activeAsrProviderId,
-          )?.kind ?? null}
-          activeProviderName={providers.find(
-            (provider) => provider.id === settings.activeAsrProviderId,
-          )?.name ?? null}
-          activeProviderId={settings.activeAsrProviderId}
+          hasProvider={Boolean(activeTranscriptionModel)}
+          activeProviderKind={activeTranscriptionModel?.provider.kind === "openAi"
+            ? null
+            : activeTranscriptionModel?.provider.kind ?? null}
+          activeProviderName={activeTranscriptionModel?.provider.name ?? null}
+          activeModelRef={settings.transcriptionModelId}
           hotwordLists={hotwordLists}
-          hasVoiceprintProvider={providers.some(
+          hasVoiceprintProvider={modelProviders.some(
             (provider) => provider.id === settings.voiceprintProviderId
               && provider.kind === "funAsr",
           )}
-          llmProviders={llmProviders}
-          activeLlmProviderId={settings.activeLlmProviderId}
+          modelProviders={modelProviders}
+          aiDocumentModelId={settings.aiDocumentModelId}
           participants={participants}
           onSelect={setSelectedRecordingId}
           onReturnToRecorder={() => navigateTo("recorder")}
@@ -1441,7 +1433,7 @@ export default function App() {
         {page === "voiceprints" && (
           <VoiceprintsWorkspace
             participants={participants}
-            providers={providers}
+            providers={modelProviders}
             providerId={settings.voiceprintProviderId}
             loading={participantsLoading}
             onProviderChange={(id) => void setVoiceprintProvider(id)}

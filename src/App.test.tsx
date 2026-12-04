@@ -8,6 +8,7 @@ import type {
   RecordingItem,
   RecordingSnapshot,
   TranscriptDocument,
+  ModelProvider,
 } from "./types";
 
 const dialogMocks = vi.hoisted(() => ({
@@ -34,18 +35,9 @@ const testState = vi.hoisted(() => ({
   firstRunComplete: true,
   autoTranscribe: false,
   hiddenCaptureExecutables: [] as string[],
-  activeAsrProviderId: null as string | null,
+  transcriptionModelId: null as string | null,
   voiceprintProviderId: null as string | null,
-  providers: [] as Array<{
-    id: string;
-    name: string;
-    kind: "funAsr" | "openAiCompatible";
-    baseUrl: string;
-    modelId: string;
-    hasApiKey: boolean;
-    createdAt: string;
-    updatedAt: string;
-  }>,
+  providers: [] as ModelProvider[],
   targets: [] as Array<{
     id: string;
     kind: "process";
@@ -84,11 +76,11 @@ vi.mock("./api", () => ({
       shortcutsEnabled: true,
       toggleShortcut: "Ctrl+Alt+F9",
       stopShortcut: "Ctrl+Alt+F10",
-      activeAsrProviderId: testState.activeAsrProviderId,
+      transcriptionModelId: testState.transcriptionModelId,
       voiceprintProviderId: testState.voiceprintProviderId,
       autoTranscribe: testState.autoTranscribe,
       aiDocumentsDirectory: "C:\\Users\\tester\\Documents\\Nota\\AI Documents",
-      activeLlmProviderId: null,
+      aiDocumentModelId: null,
       hiddenCaptureExecutables: testState.hiddenCaptureExecutables,
     })),
     getSnapshot: vi.fn(async () => testState.snapshot),
@@ -132,16 +124,13 @@ vi.mock("./api", () => ({
     copyTranscript: vi.fn(async () => undefined),
     exportTranscript: vi.fn(async () => undefined),
     revealTranscriptExport: vi.fn(async () => undefined),
-    listAsrProviders: vi.fn(async () => testState.providers),
-    listLlmProviders: vi.fn(async () => []),
-    saveLlmProvider: vi.fn(async () => undefined),
-    deleteLlmProvider: vi.fn(async () => undefined),
-    testLlmProvider: vi.fn(async () => ({
-      reachable: true,
-      message: "服务可用",
-      models: [],
-    })),
-    listLlmModels: vi.fn(async () => []),
+    listModelProviders: vi.fn(async () => testState.providers),
+    saveModelProvider: vi.fn(),
+    deleteModelProvider: vi.fn(async () => undefined),
+    saveProviderModel: vi.fn(),
+    deleteProviderModel: vi.fn(async () => undefined),
+    setFeatureModel: vi.fn(),
+    discoverProviderModels: vi.fn(async () => []),
     listAiTemplates: vi.fn(async () => []),
     saveAiTemplate: vi.fn(async () => undefined),
     cloneAiTemplate: vi.fn(async () => undefined),
@@ -224,8 +213,6 @@ vi.mock("./api", () => ({
       },
     ),
     onRequestExit: vi.fn(async () => () => undefined),
-    saveAsrProvider: vi.fn(),
-    deleteAsrProvider: vi.fn(async () => undefined),
     startTranscription: vi.fn(async () => ({
       status: "queued" as const,
       completedChunks: 0,
@@ -243,14 +230,13 @@ vi.mock("./api", () => ({
       progressTotal: 0,
       progressUnit: "steps" as const,
     })),
-    testAsrProvider: vi.fn(async () => ({
+    testProviderModel: vi.fn(async () => ({
       reachable: true,
       level: "success",
       message: "服务可用",
       models: [],
       device: null,
     })),
-    listAsrModels: vi.fn(async () => []),
     identifyRecordingSpeakers: vi.fn(),
     saveSpeakerIdentification: vi.fn(),
     updateRecordingSpeakerAssignments: vi.fn(),
@@ -328,7 +314,7 @@ describe("Nota UI states", () => {
     testState.firstRunComplete = true;
     testState.autoTranscribe = false;
     testState.hiddenCaptureExecutables = [];
-    testState.activeAsrProviderId = null;
+    testState.transcriptionModelId = null;
     testState.voiceprintProviderId = null;
     testState.providers = [];
     testState.targets = [
@@ -384,14 +370,24 @@ describe("Nota UI states", () => {
   it("keeps automatic FunASR transcription on automatic speaker detection", async () => {
     testState.snapshot = snapshot("recording");
     testState.autoTranscribe = true;
-    testState.activeAsrProviderId = "funasr";
+    testState.transcriptionModelId = "funasr-model";
     testState.providers = [{
       id: "funasr",
       name: "Local FunASR",
       kind: "funAsr",
       baseUrl: "http://127.0.0.1:8010/v1",
-      modelId: "paraformer",
       hasApiKey: false,
+      sharedKeyWith: [],
+      models: [{
+        id: "funasr-model",
+        providerId: "funasr",
+        modelType: "speech",
+        modelId: "paraformer",
+        inputTokenBudget: null,
+        maxOutputTokens: null,
+        createdAt: "2026-08-04T00:00:00Z",
+        updatedAt: "2026-08-04T00:00:00Z",
+      }],
       createdAt: "2026-08-04T00:00:00Z",
       updatedAt: "2026-08-04T00:00:00Z",
     }];
@@ -399,14 +395,14 @@ describe("Nota UI states", () => {
     render(<App />);
 
     await waitFor(() => expect(testState.snapshotListener).not.toBeNull());
-    await waitFor(() => expect(api.listAsrProviders).toHaveBeenCalled());
+    await waitFor(() => expect(api.listModelProviders).toHaveBeenCalled());
     await act(async () => {
       testState.snapshotListener?.(snapshot("completed"));
     });
 
     await waitFor(() => expect(api.startTranscription).toHaveBeenCalledWith(
       "session",
-      "funasr",
+      "funasr-model",
       null,
     ));
     expect(screen.queryByRole("dialog", { name: /转写/ })).not.toBeInTheDocument();
@@ -599,24 +595,31 @@ describe("Nota UI states", () => {
   });
 
   it("never exposes a saved ASR API key to the settings form", async () => {
-    testState.activeAsrProviderId = "lan";
-    testState.providers = [
-      {
-        id: "lan",
-        name: "LAN FunASR",
-        kind: "funAsr",
-        baseUrl: "http://192.168.1.20:8000/v1",
+    testState.transcriptionModelId = "lan-model";
+    testState.providers = [{
+      id: "lan",
+      name: "LAN FunASR",
+      kind: "funAsr",
+      baseUrl: "http://192.168.1.20:8000/v1",
+      hasApiKey: true,
+      sharedKeyWith: [],
+      models: [{
+        id: "lan-model",
+        providerId: "lan",
+        modelType: "speech",
         modelId: "sensevoice",
-        hasApiKey: true,
+        inputTokenBudget: null,
+        maxOutputTokens: null,
         createdAt: "2026-07-28T00:00:00Z",
         updatedAt: "2026-07-28T00:00:00Z",
-      },
-    ];
+      }],
+      createdAt: "2026-07-28T00:00:00Z",
+      updatedAt: "2026-07-28T00:00:00Z",
+    }];
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "语音转写" }));
-    fireEvent.click(await screen.findByRole("button", { name: /管理转写服务/ }));
-    const key = screen.getByLabelText("API Key");
+    fireEvent.click(await screen.findByRole("button", { name: "模型供应商" }));
+    const key = await screen.findByLabelText("API Key");
     expect(key).toHaveAttribute("type", "password");
     expect(key).toHaveValue("••••••••");
     expect(screen.queryByText(/明文保存在本机 Nota SQLite 数据库/)).not.toBeInTheDocument();

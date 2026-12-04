@@ -26,7 +26,7 @@ import type {
   AsrProviderKind,
   HotwordListSummary,
   AudioImportBatchSnapshot,
-  LlmProvider,
+  ModelProvider,
   ParticipantProfile,
   RecordingItem,
   SpeakerIdentificationAssignment,
@@ -63,11 +63,11 @@ interface RecordingsWorkspaceProps {
   hasProvider: boolean;
   activeProviderKind: AsrProviderKind | null;
   activeProviderName?: string | null;
-  activeProviderId?: string | null;
+  activeModelRef?: string | null;
   hotwordLists?: HotwordListSummary[];
   hasVoiceprintProvider: boolean;
-  llmProviders: LlmProvider[];
-  activeLlmProviderId: string | null;
+  modelProviders: ModelProvider[];
+  aiDocumentModelId: string | null;
   participants: ParticipantProfile[];
   onSelect: (id: string) => void;
   onReturnToRecorder: () => void;
@@ -584,7 +584,7 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
           retranscription,
           options: {
             providerId: "active",
-            providerName: props.activeProviderName ?? "当前转写服务",
+            providerName: props.activeProviderName ?? "当前转写模型",
             providerKind: props.activeProviderKind,
             modelId: "",
             speakerCountMin: props.activeProviderKind === "dashScope" ? 2 : 1,
@@ -609,8 +609,8 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
     }
     if (props.activeProviderKind) {
       const fallback: TranscriptionOptions = {
-        providerId: props.activeProviderId ?? "active",
-        providerName: props.activeProviderName ?? "当前转写服务",
+        providerId: "active",
+        providerName: props.activeProviderName ?? "当前转写模型",
         providerKind: props.activeProviderKind,
         modelId: "",
         speakerCountMin: props.activeProviderKind === "openAiCompatible" ? null : props.activeProviderKind === "dashScope" ? 2 : 1,
@@ -630,7 +630,7 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
         },
       };
       const request = props.onGetTranscriptionOptions
-        ? props.onGetTranscriptionOptions(props.activeProviderId ?? "")
+        ? props.onGetTranscriptionOptions(props.activeModelRef ?? "")
         : Promise.resolve(fallback);
       void request
         .then((options) => setTranscriptionOptions({
@@ -643,7 +643,7 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
         .catch((error) => props.onPlaybackError(String(error)));
       return;
     }
-    props.onPlaybackError("请先在设置中选择可用的语音转写服务");
+    props.onPlaybackError("请先在设置中选择默认转写模型");
   };
 
   const openContextMenu = (
@@ -949,7 +949,7 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
           <div className="transcript-empty">
             <Sparkles size={30} />
             <h2>选择一条录音</h2>
-            <p>可以播放录音，并按需发送到你配置的语音转写服务。</p>
+            <p>可以播放录音，并按需发送到你配置的转写模型。</p>
           </div>
         ) : (
           <>
@@ -1130,7 +1130,7 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
                     </>
                   ) : (
                     <AppTooltip
-                      content={props.hasProvider ? "" : "请先在设置中配置语音转写服务"}
+                      content={props.hasProvider ? "" : "请先在设置中选择默认转写模型"}
                       wrapDisabled={!props.hasProvider}
                     >
                       <button
@@ -1238,8 +1238,8 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
                   <strong>{transcription ? statusLabels[transcription.status] : "尚未转写"}</strong>
                   <p>
                     {props.hasProvider
-                      ? "点击“开始转写”后，Nota 会把录音发送到默认服务。"
-                      : "请先在设置中添加并选择语音转写服务。"}
+                      ? "点击“开始转写”后，Nota 会把录音发送到默认转写模型的供应商。"
+                      : "请先在设置中添加并选择默认转写模型。"}
                   </p>
                 </div>
               )}
@@ -1249,8 +1249,8 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
               <AiDocumentsPanel
                 recording={selected}
                 transcript={props.transcript}
-                providers={props.llmProviders}
-                activeProviderId={props.activeLlmProviderId}
+                providers={props.modelProviders}
+                activeModelId={props.aiDocumentModelId}
                 onMessage={props.onAiMessage}
               />
             </div>}

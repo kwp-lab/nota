@@ -9,12 +9,12 @@ import {
   UserRound,
 } from "lucide-react";
 import { useRef, useState } from "react";
-import type { AsrProvider, ParticipantProfile, VoiceprintSample } from "../types";
+import type { ModelProvider, ParticipantProfile, VoiceprintSample } from "../types";
 import { AppTooltip } from "./AppTooltip";
 
 interface VoiceprintsWorkspaceProps {
   participants: ParticipantProfile[];
-  providers: AsrProvider[];
+  providers: ModelProvider[];
   providerId: string | null;
   loading: boolean;
   onProviderChange: (id: string | null) => void;

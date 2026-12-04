@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../../../api";
-import { llmProviderReady } from "../../../llm";
+import { providerReady } from "../../../modelProviders";
 import { normalizeCaptureExecutable } from "../../../captureTargets";
 import type {
   AiTemplate,
   AppSettings,
-  AsrProviderProbeRequest,
-  LlmProviderProbeRequest,
+  FeatureModel,
+  ProviderModelProbeRequest,
   SaveAiTemplateRequest,
-  SaveAsrProviderRequest,
-  SaveLlmProviderRequest,
+  SaveModelProviderRequest,
+  SaveProviderModelRequest,
 } from "../../../types";
 import type { SettingsActions, SettingsModel } from "../types";
 
@@ -113,14 +113,16 @@ export function useSettingsController(model: SettingsModel, actions: SettingsAct
       "settings",
     ), [enqueue]);
 
-  const setActiveAsrProvider = useCallback((id: string | null) =>
+  const setFeatureModel = useCallback((feature: FeatureModel, modelRef: string | null) =>
     enqueue(
-      (current) => ({
-        ...current,
-        activeAsrProviderId: id,
-        autoTranscribe: id ? current.autoTranscribe : false,
-      }),
-      () => api.setActiveAsrProvider(id),
+      (current) => feature === "transcription"
+        ? {
+          ...current,
+          transcriptionModelId: modelRef,
+          autoTranscribe: modelRef ? current.autoTranscribe : false,
+        }
+        : { ...current, aiDocumentModelId: modelRef },
+      () => api.setFeatureModel(feature, modelRef),
     ), [enqueue]);
 
   const setCaptureTargetHidden = useCallback((executable: string, hidden: boolean) => {
@@ -140,12 +142,6 @@ export function useSettingsController(model: SettingsModel, actions: SettingsAct
     );
   }, [enqueue]);
 
-  const setActiveLlmProvider = useCallback((id: string | null) =>
-    enqueue(
-      (current) => ({ ...current, activeLlmProviderId: id }),
-      () => api.setActiveLlmProvider(id),
-    ), [enqueue]);
-
   const chooseDirectory = useCallback(async (
     setting: "outputDirectory" | "aiDocumentsDirectory",
   ) => {
@@ -155,61 +151,49 @@ export function useSettingsController(model: SettingsModel, actions: SettingsAct
     return true;
   }, [savePatch]);
 
-  const refreshAsrState = useCallback(async () => {
+  const refreshProviders = useCallback(async () => {
     const [settings, providers] = await Promise.all([
       api.getSettings(),
-      api.listAsrProviders(),
+      api.listModelProviders(),
     ]);
     confirmedRef.current = settings;
     actionsRef.current.onSettingsChange(settings);
-    actionsRef.current.onAsrProvidersChange(providers);
+    actionsRef.current.onModelProvidersChange(providers);
     return { settings, providers };
   }, []);
 
-  const refreshLlmState = useCallback(async () => {
-    const [settings, providers] = await Promise.all([
-      api.getSettings(),
-      api.listLlmProviders(),
-    ]);
-    confirmedRef.current = settings;
-    actionsRef.current.onSettingsChange(settings);
-    actionsRef.current.onLlmProvidersChange(providers);
-    return { settings, providers };
-  }, []);
+  const saveModelProvider = useCallback(async (request: SaveModelProviderRequest) => {
+    const saved = await api.saveModelProvider(request);
+    await refreshProviders();
+    return saved;
+  }, [refreshProviders]);
 
-  const saveAsrProvider = useCallback(async (request: SaveAsrProviderRequest) => {
-    const saved = await api.saveAsrProvider(request);
-    let state = await refreshAsrState();
-    if (!state.settings.activeAsrProviderId) {
-      const settings = await api.setActiveAsrProvider(saved.id);
+  const deleteModelProvider = useCallback(async (id: string) => {
+    await api.deleteModelProvider(id);
+    await refreshProviders();
+  }, [refreshProviders]);
+
+  /** Saves a model and selects it for its feature when none is selected. */
+  const saveProviderModel = useCallback(async (request: SaveProviderModelRequest) => {
+    const saved = await api.saveProviderModel(request);
+    const state = await refreshProviders();
+    const provider = state.providers.find((item) => item.id === saved.providerId);
+    const feature: FeatureModel = saved.modelType === "speech" ? "transcription" : "aiDocument";
+    const current = feature === "transcription"
+      ? state.settings.transcriptionModelId
+      : state.settings.aiDocumentModelId;
+    if (!current && provider && providerReady(provider)) {
+      const settings = await api.setFeatureModel(feature, saved.id);
       confirmedRef.current = settings;
       actionsRef.current.onSettingsChange(settings);
-      state = { ...state, settings };
     }
     return saved;
-  }, [refreshAsrState]);
+  }, [refreshProviders]);
 
-  const deleteAsrProvider = useCallback(async (id: string) => {
-    await api.deleteAsrProvider(id);
-    await refreshAsrState();
-  }, [refreshAsrState]);
-
-  const saveLlmProvider = useCallback(async (request: SaveLlmProviderRequest) => {
-    const saved = await api.saveLlmProvider(request);
-    let state = await refreshLlmState();
-    if (!state.settings.activeLlmProviderId && llmProviderReady(saved)) {
-      const settings = await api.setActiveLlmProvider(saved.id);
-      confirmedRef.current = settings;
-      actionsRef.current.onSettingsChange(settings);
-      state = { ...state, settings };
-    }
-    return saved;
-  }, [refreshLlmState]);
-
-  const deleteLlmProvider = useCallback(async (id: string) => {
-    await api.deleteLlmProvider(id);
-    await refreshLlmState();
-  }, [refreshLlmState]);
+  const deleteProviderModel = useCallback(async (id: string) => {
+    await api.deleteProviderModel(id);
+    await refreshProviders();
+  }, [refreshProviders]);
 
   const completeFirstRun = useCallback(async (skipped: boolean) => {
     await savePatch({ firstRunComplete: true });
@@ -225,20 +209,18 @@ export function useSettingsController(model: SettingsModel, actions: SettingsAct
     preferenceError,
     savePatch,
     setCaptureTargetHidden,
-    setActiveAsrProvider,
-    setActiveLlmProvider,
+    setFeatureModel,
     chooseOutputDirectory: () => chooseDirectory("outputDirectory"),
     chooseAiDocumentsDirectory: () => chooseDirectory("aiDocumentsDirectory"),
     openMicrophoneSettings: () => api.openMicrophoneSettings(),
     openLogDirectory: () => api.openLogDirectory(),
-    saveAsrProvider,
-    deleteAsrProvider,
-    testAsrProvider: (request: AsrProviderProbeRequest) => api.testAsrProvider(request),
-    listAsrModels: (request: AsrProviderProbeRequest) => api.listAsrModels(request),
-    saveLlmProvider,
-    deleteLlmProvider,
-    testLlmProvider: (request: LlmProviderProbeRequest) => api.testLlmProvider(request),
-    listLlmModels: (request: LlmProviderProbeRequest) => api.listLlmModels(request),
+    saveModelProvider,
+    deleteModelProvider,
+    saveProviderModel,
+    deleteProviderModel,
+    testProviderModel: (request: ProviderModelProbeRequest) => api.testProviderModel(request),
+    discoverProviderModels: (request: ProviderModelProbeRequest) =>
+      api.discoverProviderModels(request),
     listAiTemplates: (): Promise<AiTemplate[]> => api.listAiTemplates(),
     saveAiTemplate: (request: SaveAiTemplateRequest) => api.saveAiTemplate(request),
     cloneAiTemplate: (id: string, name: string) => api.cloneAiTemplate(id, name),
@@ -247,16 +229,15 @@ export function useSettingsController(model: SettingsModel, actions: SettingsAct
   }), [
     chooseDirectory,
     completeFirstRun,
-    deleteAsrProvider,
-    deleteLlmProvider,
+    deleteModelProvider,
+    deleteProviderModel,
     preferenceError,
-    saveAsrProvider,
-    saveLlmProvider,
+    saveModelProvider,
+    saveProviderModel,
     savePatch,
     setCaptureTargetHidden,
     savingPreferences,
-    setActiveAsrProvider,
-    setActiveLlmProvider,
+    setFeatureModel,
   ]);
 }
 
