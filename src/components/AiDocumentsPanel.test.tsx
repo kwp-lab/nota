@@ -9,7 +9,7 @@ import type {
   AiGenerationDetails,
   AiTemplate,
   AiWorkspace,
-  LlmProvider,
+  ModelProvider,
   RecordingItem,
   TranscriptDocument,
 } from "../types";
@@ -100,18 +100,31 @@ const transcript: TranscriptDocument = {
   completedAt: "2026-08-09T00:01:00Z",
 };
 
-const provider: LlmProvider = {
+const provider: ModelProvider = {
   id: "provider-1",
   name: "OpenAI",
   kind: "openAi",
   baseUrl: "https://api.openai.com/v1",
-  modelId: "test-model",
-  inputTokenBudget: 32_768,
-  maxOutputTokens: 4_096,
   hasApiKey: true,
+  sharedKeyWith: [],
+  models: [{
+    id: "model-1",
+    providerId: "provider-1",
+    modelType: "text",
+    modelId: "test-model",
+    inputTokenBudget: 32_768,
+    maxOutputTokens: 4_096,
+    createdAt: "2026-08-09T00:00:00Z",
+    updatedAt: "2026-08-09T00:00:00Z",
+  }],
   createdAt: "2026-08-09T00:00:00Z",
   updatedAt: "2026-08-09T00:00:00Z",
 };
+
+const withBudget = (inputTokenBudget: number): ModelProvider => ({
+  ...provider,
+  models: [{ ...provider.models[0], inputTokenBudget }],
+});
 
 const template = (id: string, builtinKey: string | null): AiTemplate => ({
   id,
@@ -169,8 +182,13 @@ describe("AI documents panel", () => {
     testState.contents.set("v1", { version: current, markdown: "# Existing summary" });
     vi.mocked(api.generateAiDocument).mockResolvedValue(current);
     const onMessage = vi.fn();
-    const secondProvider = { ...provider, id: "provider-2", name: "Second provider", modelId: "second-model" };
-    render(<AiDocumentsPanel recording={recording} transcript={transcript} providers={[provider, secondProvider]} activeProviderId={provider.id} onMessage={onMessage} />);
+    const secondProvider: ModelProvider = {
+      ...provider,
+      id: "provider-2",
+      name: "Second provider",
+      models: [{ ...provider.models[0], id: "model-2", providerId: "provider-2", modelId: "second-model" }],
+    };
+    render(<AiDocumentsPanel recording={recording} transcript={transcript} providers={[provider, secondProvider]} activeModelId="model-1" onMessage={onMessage} />);
     await screen.findByRole("heading", { name: "Existing summary" });
     const openModeDialog = async () => {
       fireEvent.click(screen.getByRole("button", {
@@ -220,9 +238,10 @@ describe("AI documents panel", () => {
     fireEvent.change(within(dialog).getByLabelText(/会议级上下文/), { target: { value: "Updated context" } });
     fireEvent.change(within(dialog).getByLabelText(/文档要求/), { target: { value: "Updated requirements" } });
     fireEvent.change(within(dialog).getByLabelText("本次附加要求"), { target: { value: "Updated request" } });
-    fireEvent.change(within(dialog).getByLabelText("Provider"), { target: { value: secondProvider.id } });
-    expect(within(dialog).getByLabelText("模型")).toHaveValue("second-model");
-    fireEvent.change(within(dialog).getByLabelText("模型"), { target: { value: "manual-model" } });
+    expect(within(dialog).getByLabelText("模型")).toHaveValue("model-1");
+    expect(Array.from((within(dialog).getByLabelText("模型") as HTMLSelectElement).options, (option) => option.textContent))
+      .toEqual(["OpenAI / test-model", "Second provider / second-model"]);
+    fireEvent.change(within(dialog).getByLabelText("模型"), { target: { value: "model-2" } });
     fireEvent.click(within(dialog).getByRole("tab", { name: "请求预览" }));
     const submitName = mode === "create" ? "生成文档" : "生成新版本";
     await waitFor(() => expect(within(dialog).getByRole("button", { name: submitName })).toBeEnabled());
@@ -231,7 +250,7 @@ describe("AI documents panel", () => {
       mode, recordingId: recording.id, documentId: mode === "create" ? null : "document-1",
       templateId: mode === "create" ? "extra" : null,
       title: "Updated title", meetingContext: "Updated context", documentRequirements: "Updated requirements",
-      runRequest: "Updated request", providerId: secondProvider.id, modelId: "manual-model", estimatedInputTokens: expect.any(Number),
+      runRequest: "Updated request", modelRef: "model-2", estimatedInputTokens: expect.any(Number),
     })));
     expect(vi.mocked(api.generateAiDocument).mock.calls[0][0]).not.toHaveProperty("sourceVersionId");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -241,7 +260,7 @@ describe("AI documents panel", () => {
     testState.workspace!.templates = [template("summary", "meeting_summary")];
     let finish!: (value: AiDocumentVersion) => void;
     vi.mocked(api.generateAiDocument).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-    render(<AiDocumentsPanel recording={recording} transcript={transcript} providers={[provider]} activeProviderId={provider.id} onMessage={vi.fn()} />);
+    render(<AiDocumentsPanel recording={recording} transcript={transcript} providers={[provider]} activeModelId="model-1" onMessage={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "新建 AI 文档" }));
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "生成文档" })).toBeEnabled());
@@ -267,7 +286,7 @@ describe("AI documents panel", () => {
     testState.versions = [current];
     testState.contents.set("v1", { version: current, markdown: "# 会议总结" });
     vi.mocked(api.generateAiDocument).mockResolvedValue(current);
-    render(<AiDocumentsPanel recording={recording} transcript={transcript} providers={[provider]} activeProviderId={provider.id} onMessage={vi.fn()} />);
+    render(<AiDocumentsPanel recording={recording} transcript={transcript} providers={[provider]} activeModelId="model-1" onMessage={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "新建 AI 文档" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByLabelText("场景模板")).toHaveValue("summary");
@@ -282,7 +301,7 @@ describe("AI documents panel", () => {
 
   it("keeps token budget and preview failures blocking generation without losing the draft", async () => {
     testState.workspace!.templates = [template("summary", "meeting_summary")];
-    render(<AiDocumentsPanel recording={recording} transcript={transcript} providers={[{ ...provider, inputTokenBudget: 1 }]} activeProviderId={provider.id} onMessage={vi.fn()} />);
+    render(<AiDocumentsPanel recording={recording} transcript={transcript} providers={[withBudget(1)]} activeModelId="model-1" onMessage={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "新建 AI 文档" }));
     await waitFor(() => expect(document.querySelector(".ai-token-estimate.over")).not.toBeNull());
     expect(within(screen.getByRole("dialog")).getByRole("button", { name: "生成文档" })).toBeDisabled();
@@ -348,7 +367,7 @@ describe("AI documents panel", () => {
         recording={recording}
         transcript={transcript}
         providers={[provider]}
-        activeProviderId={provider.id}
+        activeModelId="model-1"
         onMessage={vi.fn()}
       />,
     );
@@ -411,7 +430,7 @@ describe("AI documents panel", () => {
         recording={recording}
         transcript={transcript}
         providers={[provider]}
-        activeProviderId={provider.id}
+        activeModelId="model-1"
         onMessage={onMessage}
       />,
     );
@@ -486,7 +505,7 @@ describe("AI documents panel", () => {
         recording={recording}
         transcript={transcript}
         providers={[provider]}
-        activeProviderId={provider.id}
+        activeModelId="model-1"
         onMessage={vi.fn()}
       />,
     );
@@ -532,7 +551,7 @@ describe("AI documents panel", () => {
         recording={recording}
         transcript={transcript}
         providers={[provider]}
-        activeProviderId={provider.id}
+        activeModelId="model-1"
         onMessage={vi.fn()}
       />,
     );
@@ -556,7 +575,7 @@ describe("AI documents panel", () => {
         recording={recording}
         transcript={transcript}
         providers={[provider]}
-        activeProviderId={provider.id}
+        activeModelId="model-1"
         onMessage={vi.fn()}
       />,
     );
@@ -608,7 +627,7 @@ describe("AI documents panel", () => {
         recording={recording}
         transcript={transcript}
         providers={[provider]}
-        activeProviderId={provider.id}
+        activeModelId="model-1"
         onMessage={vi.fn()}
       />,
     );
@@ -646,7 +665,7 @@ describe("AI documents panel", () => {
         recording={recording}
         transcript={transcript}
         providers={[{ ...provider, hasApiKey: false }]}
-        activeProviderId={provider.id}
+        activeModelId="model-1"
         onMessage={vi.fn()}
       />,
     );

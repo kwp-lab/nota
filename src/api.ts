@@ -4,46 +4,44 @@ import { getVersion } from "@tauri-apps/api/app";
 import type {
   AiDocumentContent,
   AiDocumentVersion,
-  AiGenerationDraftRequest,
   AiGenerationDetails,
+  AiGenerationDraftRequest,
   AiGenerationEvent,
   AiGenerationRequest,
   AiGenerationRequestPreview,
   AiTemplate,
   AiWorkspace,
   AppSettings,
-  AsrConnectionTest,
-  AsrModel,
-  AsrProvider,
-  AsrProviderProbeRequest,
-  AudioImportBatchSnapshot,
   AudioDevice,
+  AudioImportBatchSnapshot,
+  CapturePrompt,
   CaptureSelection,
   CaptureTarget,
   DeviceSelection,
-  LevelEvent,
-  LlmConnectionTest,
-  LlmModel,
-  LlmProvider,
-  LlmProviderProbeRequest,
-  CapturePrompt,
+  DiscoveredModel,
+  FeatureModel,
   HotwordListDocument,
   HotwordListSummary,
+  LevelEvent,
+  ModelConnectionTest,
+  ModelProvider,
   ParticipantProfile,
+  ProviderModel,
+  ProviderModelProbeRequest,
   RecordingItem,
   RecordingSnapshot,
-  StartRecordingRequest,
-  SaveAsrProviderRequest,
   SaveAiTemplateRequest,
   SaveHotwordListRequest,
   SaveHotwordListResult,
-  SaveLlmProviderRequest,
-  TranscriptDocument,
+  SaveModelProviderRequest,
+  SaveProviderModelRequest,
   SpeakerIdentificationAssignment,
   SpeakerIdentificationSession,
+  StartRecordingRequest,
+  TranscriptDocument,
   TranscriptionEvent,
-  TranscriptionSummary,
   TranscriptionOptions,
+  TranscriptionSummary,
   TranscriptionVersionSummary,
 } from "./types";
 
@@ -112,30 +110,23 @@ export const api = {
   openLogDirectory: () => invoke<void>("open_log_directory"),
   quitApplication: (stopAndSave: boolean) =>
     invoke<void>("quit_application", { stopAndSave }),
-  listAsrProviders: () => invoke<AsrProvider[]>("list_asr_providers"),
-  saveAsrProvider: (request: SaveAsrProviderRequest) =>
-    invoke<AsrProvider>("save_asr_provider", { request }),
-  deleteAsrProvider: (id: string) =>
-    invoke<void>("delete_asr_provider", { id }),
-  setActiveAsrProvider: (id: string | null) =>
-    invoke<AppSettings>("set_active_asr_provider", { id }),
-  testAsrProvider: (request: AsrProviderProbeRequest) =>
-    invoke<AsrConnectionTest>("test_asr_provider", { request }),
-  listAsrModels: (request: AsrProviderProbeRequest) =>
-    invoke<AsrModel[]>("list_asr_models", { request }),
-  getTranscriptionOptions: (providerId: string) =>
-    invoke<TranscriptionOptions>("get_transcription_options", { providerId }),
-  listLlmProviders: () => invoke<LlmProvider[]>("list_llm_providers"),
-  saveLlmProvider: (request: SaveLlmProviderRequest) =>
-    invoke<LlmProvider>("save_llm_provider", { request }),
-  deleteLlmProvider: (id: string) =>
-    invoke<void>("delete_llm_provider", { id }),
-  setActiveLlmProvider: (id: string | null) =>
-    invoke<AppSettings>("set_active_llm_provider", { id }),
-  testLlmProvider: (request: LlmProviderProbeRequest) =>
-    invoke<LlmConnectionTest>("test_llm_provider", { request }),
-  listLlmModels: (request: LlmProviderProbeRequest) =>
-    invoke<LlmModel[]>("list_llm_models", { request }),
+  listModelProviders: () => invoke<ModelProvider[]>("list_model_providers"),
+  saveModelProvider: (request: SaveModelProviderRequest) =>
+    invoke<ModelProvider>("save_model_provider", { request }),
+  deleteModelProvider: (id: string) =>
+    invoke<void>("delete_model_provider", { id }),
+  saveProviderModel: (request: SaveProviderModelRequest) =>
+    invoke<ProviderModel>("save_provider_model", { request }),
+  deleteProviderModel: (id: string) =>
+    invoke<void>("delete_provider_model", { id }),
+  setFeatureModel: (feature: FeatureModel, modelRef: string | null) =>
+    invoke<AppSettings>("set_feature_model", { feature, modelRef }),
+  testProviderModel: (request: ProviderModelProbeRequest) =>
+    invoke<ModelConnectionTest>("test_provider_model", { request }),
+  discoverProviderModels: (request: ProviderModelProbeRequest) =>
+    invoke<DiscoveredModel[]>("discover_provider_models", { request }),
+  getTranscriptionOptions: (modelRef: string) =>
+    invoke<TranscriptionOptions>("get_transcription_options", { modelRef }),
   listAiTemplates: () => invoke<AiTemplate[]>("list_ai_templates"),
   saveAiTemplate: (request: SaveAiTemplateRequest) =>
     invoke<AiTemplate>("save_ai_template", { request }),
@@ -185,13 +176,13 @@ export const api = {
     invoke<void>("reveal_ai_document_pdf", { path }),
   startTranscription: (
     recordingId: string,
-    providerId?: string | null,
+    modelRef?: string | null,
     speakerCount: number | null = null,
     hotwordListId: string | null = null,
   ) =>
     invoke<TranscriptionSummary>("start_transcription", {
       recordingId,
-      providerId: providerId ?? null,
+      modelRef: modelRef ?? null,
       speakerCount,
       hotwordListId,
     }),

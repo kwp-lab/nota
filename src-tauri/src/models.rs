@@ -289,16 +289,18 @@ pub struct AppSettings {
     pub shortcuts_enabled: bool,
     pub toggle_shortcut: String,
     pub stop_shortcut: String,
+    /// Speech model (`provider_models.id`) used for transcription.
     #[serde(default)]
-    pub active_asr_provider_id: Option<String>,
+    pub transcription_model_id: Option<String>,
     #[serde(default)]
     pub voiceprint_provider_id: Option<String>,
     #[serde(default)]
     pub auto_transcribe: bool,
     #[serde(default)]
     pub auto_transcribe_hotword_list_id: Option<String>,
+    /// Text model (`provider_models.id`) used for AI documents.
     #[serde(default)]
-    pub active_llm_provider_id: Option<String>,
+    pub ai_document_model_id: Option<String>,
     #[serde(default)]
     pub hidden_capture_executables: Vec<String>,
 }
@@ -339,31 +341,6 @@ pub struct LlmProvider {
     pub has_api_key: bool,
     pub created_at: String,
     pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveLlmProviderRequest {
-    pub id: Option<String>,
-    pub name: String,
-    pub kind: LlmProviderKind,
-    pub base_url: String,
-    pub model_id: String,
-    pub input_token_budget: u32,
-    pub max_output_tokens: u32,
-    pub api_key: AsrApiKeyUpdate,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmProviderProbeRequest {
-    pub id: Option<String>,
-    pub kind: LlmProviderKind,
-    pub base_url: String,
-    pub model_id: String,
-    pub input_token_budget: u32,
-    pub max_output_tokens: u32,
-    pub api_key: AsrApiKeyUpdate,
 }
 
 #[derive(Debug, Clone)]
@@ -508,27 +485,6 @@ pub struct AsrProvider {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveAsrProviderRequest {
-    pub id: Option<String>,
-    pub name: String,
-    pub kind: AsrProviderKind,
-    pub base_url: String,
-    pub model_id: String,
-    pub api_key: AsrApiKeyUpdate,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AsrProviderProbeRequest {
-    pub id: Option<String>,
-    pub kind: AsrProviderKind,
-    pub base_url: String,
-    pub model_id: String,
-    pub api_key: AsrApiKeyUpdate,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -645,6 +601,211 @@ pub struct AsrConnectionTest {
     pub message: String,
     pub models: Vec<AsrModel>,
     pub device: Option<String>,
+}
+
+/// The type of a configured model provider. It decides which model types the
+/// provider may own and which endpoint each model type uses.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelProviderKind {
+    DashScope,
+    OpenAi,
+    OpenAiCompatible,
+    FunAsr,
+}
+
+impl ModelProviderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DashScope => "dash_scope",
+            Self::OpenAi => "open_ai",
+            Self::OpenAiCompatible => "open_ai_compatible",
+            Self::FunAsr => "fun_asr",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Self {
+        match value {
+            "dash_scope" => Self::DashScope,
+            "open_ai" => Self::OpenAi,
+            "fun_asr" => Self::FunAsr,
+            _ => Self::OpenAiCompatible,
+        }
+    }
+
+    pub fn allows(self, model_type: ModelType) -> bool {
+        match model_type {
+            ModelType::Speech => self.speech_kind().is_some(),
+            ModelType::Text => self.text_kind().is_some(),
+        }
+    }
+
+    /// The ASR adapter that serves this provider's speech models.
+    pub fn speech_kind(self) -> Option<AsrProviderKind> {
+        match self {
+            Self::DashScope => Some(AsrProviderKind::DashScope),
+            Self::OpenAiCompatible => Some(AsrProviderKind::OpenAiCompatible),
+            Self::FunAsr => Some(AsrProviderKind::FunAsr),
+            Self::OpenAi => None,
+        }
+    }
+
+    /// The LLM wire protocol that serves this provider's text models.
+    pub fn text_kind(self) -> Option<LlmProviderKind> {
+        match self {
+            Self::OpenAi => Some(LlmProviderKind::OpenAi),
+            Self::OpenAiCompatible | Self::DashScope => Some(LlmProviderKind::OpenAiCompatible),
+            Self::FunAsr => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelType {
+    Speech,
+    Text,
+}
+
+impl ModelType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Speech => "speech",
+            Self::Text => "text",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Self {
+        match value {
+            "text" => Self::Text,
+            _ => Self::Speech,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModel {
+    pub id: String,
+    pub provider_id: String,
+    pub model_type: ModelType,
+    pub model_id: String,
+    pub input_token_budget: Option<u32>,
+    pub max_output_tokens: Option<u32>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProvider {
+    pub id: String,
+    pub name: String,
+    pub kind: ModelProviderKind,
+    pub base_url: String,
+    pub has_api_key: bool,
+    /// Names of other providers that store the same API key. The key itself
+    /// never leaves Rust.
+    pub shared_key_with: Vec<String>,
+    pub models: Vec<ProviderModel>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveModelProviderRequest {
+    pub id: Option<String>,
+    pub name: String,
+    pub kind: ModelProviderKind,
+    pub base_url: String,
+    pub api_key: AsrApiKeyUpdate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveProviderModelRequest {
+    pub id: Option<String>,
+    pub provider_id: String,
+    pub model_type: ModelType,
+    pub model_id: String,
+    #[serde(default)]
+    pub input_token_budget: Option<u32>,
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
+}
+
+/// A possibly unsaved provider used for connection tests and model discovery.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderProbe {
+    pub id: Option<String>,
+    pub kind: ModelProviderKind,
+    pub base_url: String,
+    pub api_key: AsrApiKeyUpdate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelProbeRequest {
+    pub provider: ModelProviderProbe,
+    pub model_type: ModelType,
+    #[serde(default)]
+    pub model_id: String,
+    #[serde(default)]
+    pub input_token_budget: Option<u32>,
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredModel {
+    pub id: String,
+    pub owned_by: Option<String>,
+    pub ready: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelConnectionTest {
+    pub reachable: bool,
+    pub level: AsrConnectionLevel,
+    pub message: String,
+    pub models: Vec<DiscoveredModel>,
+    pub device: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FeatureModel {
+    Transcription,
+    AiDocument,
+}
+
+impl FeatureModel {
+    pub const ALL: [FeatureModel; 2] = [Self::Transcription, Self::AiDocument];
+
+    pub fn setting_key(self) -> &'static str {
+        match self {
+            Self::Transcription => "transcription_model_id",
+            Self::AiDocument => "ai_document_model_id",
+        }
+    }
+
+    pub fn model_type(self) -> ModelType {
+        match self {
+            Self::Transcription => ModelType::Speech,
+            Self::AiDocument => ModelType::Text,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Transcription => "语音转写",
+            Self::AiDocument => "AI 文档",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1141,8 +1302,9 @@ pub struct AiGenerationRequest {
     pub meeting_context: String,
     pub document_requirements: String,
     pub run_request: String,
-    pub provider_id: Option<String>,
-    pub model_id: Option<String>,
+    /// Text model (`provider_models.id`); defaults to the AI document model.
+    #[serde(default)]
+    pub model_ref: Option<String>,
     #[serde(default)]
     pub estimated_input_tokens: Option<u32>,
 }

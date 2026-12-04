@@ -1,12 +1,10 @@
 use crate::models::{
     AecMode, AiDocument, AiDocumentVersion, AiFileState, AiGenerationDetails, AiGenerationMode,
-    AiGenerationStatus, AiMeetingProfile, AiTemplate, AiWorkspace, AppSettings, AsrApiKeyUpdate,
-    AsrProvider, AsrProviderCredentials, AsrProviderKind, AsrProviderProbeRequest, HotwordEntry,
-    HotwordListDocument, HotwordListSummary, HotwordNormalization, HotwordNormalizationCode,
-    LlmProvider, LlmProviderCredentials, LlmProviderKind, LlmProviderProbeRequest,
-    ParticipantProfile, RecordingItem, RecordingOrigin, RecordingSpeakerAssignment,
-    SaveAiTemplateRequest, SaveAsrProviderRequest, SaveHotwordListRequest, SaveHotwordListResult,
-    SaveLlmProviderRequest, SpeakerIdentificationAssignment, StoredTranscriptionChunk,
+    AiGenerationStatus, AiMeetingProfile, AiTemplate, AiWorkspace, AppSettings, AsrProvider,
+    AsrProviderKind, HotwordEntry, HotwordListDocument, HotwordListSummary, HotwordNormalization,
+    HotwordNormalizationCode, LlmProvider, LlmProviderKind, ParticipantProfile, RecordingItem,
+    RecordingOrigin, RecordingSpeakerAssignment, SaveAiTemplateRequest, SaveHotwordListRequest,
+    SaveHotwordListResult, SpeakerIdentificationAssignment, StoredTranscriptionChunk,
     TranscriptDocument, TranscriptSegment, TranscriptionExecution, TranscriptionProgressPhase,
     TranscriptionProgressUnit, TranscriptionProtocol, TranscriptionStatus, TranscriptionSummary,
     TranscriptionVersionSummary, VoiceprintSample,
@@ -21,6 +19,9 @@ use std::path::{Path, PathBuf};
 
 /// Longest recording DashScope transcribes as one file with diarization.
 pub const DASHSCOPE_SINGLE_FILE_MAX_MS: u64 = 2 * 60 * 60 * 1_000;
+
+#[path = "storage/model_providers.rs"]
+mod model_providers;
 
 #[derive(Debug, Clone)]
 pub struct StoredVoiceprintEmbedding {
@@ -331,15 +332,25 @@ impl Storage {
               occurred_at TEXT NOT NULL,
               detail TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS asr_providers (
+            CREATE TABLE IF NOT EXISTS model_providers (
               id TEXT PRIMARY KEY,
               name TEXT NOT NULL,
               kind TEXT NOT NULL,
               base_url TEXT NOT NULL,
               api_key TEXT NOT NULL DEFAULT '',
-              model_id TEXT NOT NULL,
               created_at TEXT NOT NULL,
               updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS provider_models (
+              id TEXT PRIMARY KEY,
+              provider_id TEXT NOT NULL REFERENCES model_providers(id) ON DELETE CASCADE,
+              model_type TEXT NOT NULL CHECK(model_type IN ('speech', 'text')),
+              model_id TEXT NOT NULL,
+              input_token_budget INTEGER,
+              max_output_tokens INTEGER,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE(provider_id, model_type, model_id)
             );
             CREATE TABLE IF NOT EXISTS hotword_lists (
               id TEXT PRIMARY KEY,
@@ -439,18 +450,6 @@ impl Storage {
               updated_at TEXT NOT NULL,
               PRIMARY KEY(recording_id, generation, raw_speaker)
             );
-            CREATE TABLE IF NOT EXISTS llm_providers (
-              id TEXT PRIMARY KEY,
-              name TEXT NOT NULL,
-              kind TEXT NOT NULL,
-              base_url TEXT NOT NULL,
-              api_key TEXT NOT NULL DEFAULT '',
-              model_id TEXT NOT NULL,
-              input_token_budget INTEGER NOT NULL DEFAULT 32768,
-              max_output_tokens INTEGER NOT NULL DEFAULT 4096,
-              created_at TEXT NOT NULL,
-              updated_at TEXT NOT NULL
-            );
             CREATE TABLE IF NOT EXISTS ai_templates (
               id TEXT PRIMARY KEY,
               name TEXT NOT NULL,
@@ -493,7 +492,7 @@ impl Storage {
               status TEXT NOT NULL,
               file_path TEXT,
               generated_hash TEXT,
-              provider_id TEXT REFERENCES llm_providers(id) ON DELETE SET NULL,
+              provider_id TEXT REFERENCES model_providers(id) ON DELETE SET NULL,
               provider_name TEXT NOT NULL,
               provider_kind TEXT NOT NULL,
               model_id TEXT NOT NULL,
@@ -531,6 +530,7 @@ impl Storage {
         ensure_hotword_schema(&connection)?;
         ensure_transcription_segment_columns(&connection)?;
         ensure_recording_meeting_end_column(&connection)?;
+        model_providers::migrate_legacy_providers(&connection, &paths.database)?;
         migrate_legacy_recording_paths(&connection, &paths)?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -578,8 +578,8 @@ impl Storage {
         let stop_shortcut = self
             .setting_value(&connection, "stop_shortcut")?
             .unwrap_or_else(|| "Ctrl+Alt+F10".into());
-        let active_asr_provider_id = self
-            .setting_value(&connection, "active_asr_provider_id")?
+        let transcription_model_id = self
+            .setting_value(&connection, "transcription_model_id")?
             .filter(|value| !value.trim().is_empty());
         let voiceprint_provider_id = self
             .setting_value(&connection, "voiceprint_provider_id")?
@@ -591,8 +591,8 @@ impl Storage {
         let auto_transcribe_hotword_list_id = self
             .setting_value(&connection, "auto_transcribe_hotword_list_id")?
             .filter(|value| !value.trim().is_empty());
-        let active_llm_provider_id = self
-            .setting_value(&connection, "active_llm_provider_id")?
+        let ai_document_model_id = self
+            .setting_value(&connection, "ai_document_model_id")?
             .filter(|value| !value.trim().is_empty());
         let hidden_capture_executables = self
             .setting_value(&connection, "hidden_capture_executables")?
@@ -608,11 +608,11 @@ impl Storage {
             shortcuts_enabled,
             toggle_shortcut,
             stop_shortcut,
-            active_asr_provider_id,
+            transcription_model_id,
             voiceprint_provider_id,
             auto_transcribe,
             auto_transcribe_hotword_list_id,
-            active_llm_provider_id,
+            ai_document_model_id,
             hidden_capture_executables: normalize_hidden_capture_executables(
                 &hidden_capture_executables,
             )?,
@@ -661,8 +661,8 @@ impl Storage {
             ("toggle_shortcut", settings.toggle_shortcut.clone()),
             ("stop_shortcut", settings.stop_shortcut.clone()),
             (
-                "active_asr_provider_id",
-                settings.active_asr_provider_id.clone().unwrap_or_default(),
+                "transcription_model_id",
+                settings.transcription_model_id.clone().unwrap_or_default(),
             ),
             (
                 "voiceprint_provider_id",
@@ -677,8 +677,8 @@ impl Storage {
                     .unwrap_or_default(),
             ),
             (
-                "active_llm_provider_id",
-                settings.active_llm_provider_id.clone().unwrap_or_default(),
+                "ai_document_model_id",
+                settings.ai_document_model_id.clone().unwrap_or_default(),
             ),
         ];
         let mut connection = self.connection.lock();
@@ -1083,346 +1083,6 @@ impl Storage {
             .lock()
             .execute("DELETE FROM recordings WHERE id = ?1", [id])?;
         Ok(item)
-    }
-
-    pub fn list_asr_providers(&self) -> Result<Vec<AsrProvider>> {
-        let connection = self.connection.lock();
-        let mut statement = connection.prepare(
-            "SELECT id, name, kind, base_url, model_id, api_key != '', created_at, updated_at
-             FROM asr_providers ORDER BY name COLLATE NOCASE, created_at",
-        )?;
-        let rows = statement.query_map([], provider_from_row)?;
-        Ok(rows.filter_map(Result::ok).collect())
-    }
-
-    pub fn find_asr_provider(&self, id: &str) -> Result<AsrProviderCredentials> {
-        self.connection
-            .lock()
-            .query_row(
-                "SELECT id, name, kind, base_url, model_id, api_key, created_at, updated_at
-                 FROM asr_providers WHERE id = ?1",
-                [id],
-                |row| {
-                    let api_key: String = row.get(5)?;
-                    let kind = AsrProviderKind::from_str(&row.get::<_, String>(2)?);
-                    Ok(AsrProviderCredentials {
-                        provider: AsrProvider {
-                            id: row.get(0)?,
-                            name: row.get(1)?,
-                            kind,
-                            base_url: row.get(3)?,
-                            model_id: row.get(4)?,
-                            has_api_key: !api_key.is_empty(),
-                            created_at: row.get(6)?,
-                            updated_at: row.get(7)?,
-                            capabilities: kind.capabilities(),
-                        },
-                        api_key,
-                    })
-                },
-            )
-            .context("找不到该语音转写服务")
-    }
-
-    pub fn asr_probe_credentials(
-        &self,
-        request: AsrProviderProbeRequest,
-    ) -> Result<AsrProviderCredentials> {
-        let existing = match request
-            .id
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-        {
-            Some(id) => Some(self.find_asr_provider(id)?),
-            None => None,
-        };
-        let api_key = match request.api_key {
-            AsrApiKeyUpdate::Keep => existing
-                .as_ref()
-                .map(|credentials| credentials.api_key.clone())
-                .unwrap_or_default(),
-            AsrApiKeyUpdate::Replace { value } => value.trim().to_owned(),
-            AsrApiKeyUpdate::Clear => String::new(),
-        };
-        let now = Utc::now().to_rfc3339();
-        let kind = request.kind;
-        Ok(AsrProviderCredentials {
-            provider: AsrProvider {
-                id: existing
-                    .as_ref()
-                    .map(|credentials| credentials.provider.id.clone())
-                    .unwrap_or_default(),
-                name: existing
-                    .as_ref()
-                    .map(|credentials| credentials.provider.name.clone())
-                    .unwrap_or_else(|| "未保存的语音转写服务".into()),
-                kind,
-                base_url: request.base_url,
-                model_id: request.model_id,
-                has_api_key: !api_key.is_empty(),
-                created_at: existing
-                    .as_ref()
-                    .map(|credentials| credentials.provider.created_at.clone())
-                    .unwrap_or_else(|| now.clone()),
-                updated_at: now,
-                capabilities: kind.capabilities(),
-            },
-            api_key,
-        })
-    }
-
-    pub fn save_asr_provider(&self, request: SaveAsrProviderRequest) -> Result<AsrProvider> {
-        let now = Utc::now().to_rfc3339();
-        let voiceprint_compatible = request.kind == AsrProviderKind::FunAsr;
-        let id = request
-            .id
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let mut connection = self.connection.lock();
-        let existing = connection
-            .query_row(
-                "SELECT api_key, created_at FROM asr_providers WHERE id = ?1",
-                [&id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?;
-        let api_key = match request.api_key {
-            AsrApiKeyUpdate::Keep => existing
-                .as_ref()
-                .map(|value| value.0.clone())
-                .unwrap_or_default(),
-            AsrApiKeyUpdate::Replace { value } => value.trim().to_owned(),
-            AsrApiKeyUpdate::Clear => String::new(),
-        };
-        let created_at = existing.map(|value| value.1).unwrap_or_else(|| now.clone());
-        let transaction = connection.transaction()?;
-        transaction.execute(
-            "INSERT INTO asr_providers
-             (id, name, kind, base_url, api_key, model_id, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET
-               name = excluded.name,
-               kind = excluded.kind,
-               base_url = excluded.base_url,
-               api_key = excluded.api_key,
-               model_id = excluded.model_id,
-               updated_at = excluded.updated_at",
-            params![
-                id,
-                request.name,
-                request.kind.as_str(),
-                request.base_url,
-                api_key,
-                request.model_id,
-                created_at,
-                now
-            ],
-        )?;
-        if !voiceprint_compatible {
-            transaction.execute(
-                "UPDATE settings SET value = ''
-                 WHERE key = 'voiceprint_provider_id' AND value = ?1",
-                [&id],
-            )?;
-        }
-        transaction.commit()?;
-        connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        drop(connection);
-        Ok(self.find_asr_provider(&id)?.provider)
-    }
-
-    pub fn delete_asr_provider(&self, id: &str) -> Result<()> {
-        let mut connection = self.connection.lock();
-        let transaction = connection.transaction()?;
-        let active_jobs: i64 = transaction.query_row(
-            "SELECT COUNT(*) FROM transcriptions
-             WHERE provider_id = ?1 AND status IN ('queued', 'preparing', 'transcribing')",
-            [id],
-            |row| row.get(0),
-        )?;
-        if active_jobs > 0 {
-            bail!("该服务仍有正在排队或转写的任务，请先取消任务");
-        }
-        transaction.execute("DELETE FROM asr_providers WHERE id = ?1", [id])?;
-        transaction.execute(
-            "UPDATE settings SET value = '' WHERE key = 'active_asr_provider_id' AND value = ?1",
-            [id],
-        )?;
-        transaction.execute(
-            "UPDATE settings SET value = '' WHERE key = 'voiceprint_provider_id' AND value = ?1",
-            [id],
-        )?;
-        transaction.execute(
-            "UPDATE settings SET value = 'false' WHERE key = 'auto_transcribe'
-             AND NOT EXISTS(SELECT 1 FROM settings WHERE key = 'active_asr_provider_id' AND value != '')",
-            [],
-        )?;
-        transaction.commit()?;
-        connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        Ok(())
-    }
-
-    pub fn list_llm_providers(&self) -> Result<Vec<LlmProvider>> {
-        let connection = self.connection.lock();
-        let mut statement = connection.prepare(
-            "SELECT id, name, kind, base_url, model_id, input_token_budget,
-                    max_output_tokens, api_key != '', created_at, updated_at
-             FROM llm_providers ORDER BY name COLLATE NOCASE, created_at",
-        )?;
-        let rows = statement.query_map([], llm_provider_from_row)?;
-        Ok(rows.filter_map(std::result::Result::ok).collect())
-    }
-
-    pub fn find_llm_provider(&self, id: &str) -> Result<LlmProviderCredentials> {
-        self.connection
-            .lock()
-            .query_row(
-                "SELECT id, name, kind, base_url, model_id, input_token_budget,
-                        max_output_tokens, api_key, created_at, updated_at
-                 FROM llm_providers WHERE id = ?1",
-                [id],
-                |row| {
-                    let api_key: String = row.get(7)?;
-                    Ok(LlmProviderCredentials {
-                        provider: LlmProvider {
-                            id: row.get(0)?,
-                            name: row.get(1)?,
-                            kind: LlmProviderKind::from_str(&row.get::<_, String>(2)?),
-                            base_url: row.get(3)?,
-                            model_id: row.get(4)?,
-                            input_token_budget: row.get::<_, i64>(5)?.max(0) as u32,
-                            max_output_tokens: row.get::<_, i64>(6)?.max(0) as u32,
-                            has_api_key: !api_key.is_empty(),
-                            created_at: row.get(8)?,
-                            updated_at: row.get(9)?,
-                        },
-                        api_key,
-                    })
-                },
-            )
-            .context("找不到该 AI 模型服务")
-    }
-
-    pub fn llm_probe_credentials(
-        &self,
-        request: LlmProviderProbeRequest,
-    ) -> Result<LlmProviderCredentials> {
-        let existing = request
-            .id
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .map(|id| self.find_llm_provider(id))
-            .transpose()?;
-        let api_key = match request.api_key {
-            AsrApiKeyUpdate::Keep => existing
-                .as_ref()
-                .map(|credentials| credentials.api_key.clone())
-                .unwrap_or_default(),
-            AsrApiKeyUpdate::Replace { value } => value.trim().to_owned(),
-            AsrApiKeyUpdate::Clear => String::new(),
-        };
-        let now = Utc::now().to_rfc3339();
-        Ok(LlmProviderCredentials {
-            provider: LlmProvider {
-                id: existing
-                    .as_ref()
-                    .map(|credentials| credentials.provider.id.clone())
-                    .unwrap_or_default(),
-                name: existing
-                    .as_ref()
-                    .map(|credentials| credentials.provider.name.clone())
-                    .unwrap_or_else(|| "未保存的 AI 模型服务".into()),
-                kind: request.kind,
-                base_url: request.base_url,
-                model_id: request.model_id,
-                input_token_budget: request.input_token_budget,
-                max_output_tokens: request.max_output_tokens,
-                has_api_key: !api_key.is_empty(),
-                created_at: existing
-                    .as_ref()
-                    .map(|credentials| credentials.provider.created_at.clone())
-                    .unwrap_or_else(|| now.clone()),
-                updated_at: now,
-            },
-            api_key,
-        })
-    }
-
-    pub fn save_llm_provider(&self, request: SaveLlmProviderRequest) -> Result<LlmProvider> {
-        validate_llm_provider(&request)?;
-        let now = Utc::now().to_rfc3339();
-        let id = request
-            .id
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let connection = self.connection.lock();
-        let existing = connection
-            .query_row(
-                "SELECT api_key, created_at FROM llm_providers WHERE id = ?1",
-                [&id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?;
-        let api_key = match request.api_key {
-            AsrApiKeyUpdate::Keep => existing
-                .as_ref()
-                .map(|value| value.0.clone())
-                .unwrap_or_default(),
-            AsrApiKeyUpdate::Replace { value } => value.trim().to_owned(),
-            AsrApiKeyUpdate::Clear => String::new(),
-        };
-        let created_at = existing.map(|value| value.1).unwrap_or_else(|| now.clone());
-        connection.execute(
-            "INSERT INTO llm_providers
-             (id, name, kind, base_url, api_key, model_id, input_token_budget,
-              max_output_tokens, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT(id) DO UPDATE SET
-               name = excluded.name,
-               kind = excluded.kind,
-               base_url = excluded.base_url,
-               api_key = excluded.api_key,
-               model_id = excluded.model_id,
-               input_token_budget = excluded.input_token_budget,
-               max_output_tokens = excluded.max_output_tokens,
-               updated_at = excluded.updated_at",
-            params![
-                id,
-                request.name.trim(),
-                request.kind.as_str(),
-                request.base_url.trim(),
-                api_key,
-                request.model_id.trim(),
-                request.input_token_budget,
-                request.max_output_tokens,
-                created_at,
-                now,
-            ],
-        )?;
-        drop(connection);
-        Ok(self.find_llm_provider(&id)?.provider)
-    }
-
-    pub fn delete_llm_provider(&self, id: &str) -> Result<()> {
-        let mut connection = self.connection.lock();
-        let transaction = connection.transaction()?;
-        let active: i64 = transaction.query_row(
-            "SELECT COUNT(*) FROM ai_document_versions
-             WHERE provider_id = ?1 AND status IN ('queued', 'generating')",
-            [id],
-            |row| row.get(0),
-        )?;
-        if active > 0 {
-            bail!("该服务仍有正在排队或生成的 AI 文档，请先取消任务");
-        }
-        transaction.execute("DELETE FROM llm_providers WHERE id = ?1", [id])?;
-        transaction.execute(
-            "UPDATE settings SET value = ''
-             WHERE key = 'active_llm_provider_id' AND value = ?1",
-            [id],
-        )?;
-        transaction.commit()?;
-        Ok(())
     }
 
     pub fn list_ai_templates(&self) -> Result<Vec<AiTemplate>> {
@@ -3046,36 +2706,6 @@ fn decode_embedding(bytes: &[u8], dimension: usize) -> Option<Vec<f32>> {
         .then_some(values)
 }
 
-fn provider_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AsrProvider> {
-    let kind = AsrProviderKind::from_str(&row.get::<_, String>(2)?);
-    Ok(AsrProvider {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        kind,
-        base_url: row.get(3)?,
-        model_id: row.get(4)?,
-        has_api_key: row.get::<_, i64>(5)? != 0,
-        created_at: row.get(6)?,
-        updated_at: row.get(7)?,
-        capabilities: kind.capabilities(),
-    })
-}
-
-fn llm_provider_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LlmProvider> {
-    Ok(LlmProvider {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        kind: LlmProviderKind::from_str(&row.get::<_, String>(2)?),
-        base_url: row.get(3)?,
-        model_id: row.get(4)?,
-        input_token_budget: row.get::<_, i64>(5)?.max(0) as u32,
-        max_output_tokens: row.get::<_, i64>(6)?.max(0) as u32,
-        has_api_key: row.get::<_, i64>(7)? != 0,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
-    })
-}
-
 fn ai_template_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiTemplate> {
     Ok(AiTemplate {
         id: row.get(0)?,
@@ -3208,25 +2838,6 @@ fn resolve_ai_file_state(version: &AiDocumentVersion, generated_hash: Option<&st
     } else {
         AiFileState::Modified
     }
-}
-
-fn validate_llm_provider(request: &SaveLlmProviderRequest) -> Result<()> {
-    if request.name.trim().is_empty() {
-        bail!("服务名称不能为空");
-    }
-    if request.model_id.trim().is_empty() {
-        bail!("模型 ID 不能为空");
-    }
-    if request.input_token_budget < 1_024 || request.input_token_budget > 2_000_000 {
-        bail!("输入 token 预算必须在 1024 到 2000000 之间");
-    }
-    if request.max_output_tokens < 256 || request.max_output_tokens > 131_072 {
-        bail!("最大输出 token 必须在 256 到 131072 之间");
-    }
-    if request.base_url.trim().is_empty() {
-        bail!("AI 模型服务必须填写 API 根地址");
-    }
-    Ok(())
 }
 
 fn validate_ai_template(request: &SaveAiTemplateRequest) -> Result<()> {
@@ -4011,6 +3622,10 @@ fn normalize_hidden_capture_executables(executables: &[String]) -> Result<Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{
+        AsrApiKeyUpdate, FeatureModel, ModelProviderKind, ModelProviderProbe, ModelType,
+        ProviderModelProbeRequest, SaveModelProviderRequest, SaveProviderModelRequest,
+    };
 
     fn test_storage() -> (PathBuf, Storage) {
         let root = std::env::temp_dir().join(format!("nota-storage-test-{}", uuid::Uuid::new_v4()));
@@ -4148,17 +3763,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    fn provider_request(id: Option<String>, api_key: AsrApiKeyUpdate) -> SaveAsrProviderRequest {
-        SaveAsrProviderRequest {
-            id,
-            name: "LAN FunASR".into(),
-            kind: AsrProviderKind::FunAsr,
-            base_url: "http://127.0.0.1:8000/v1".into(),
-            model_id: "sensevoice".into(),
-            api_key,
-        }
-    }
-
     #[test]
     fn hotword_crud_and_generation_snapshot_survive_list_deletion() {
         let (root, storage) = test_storage();
@@ -4227,9 +3831,7 @@ mod tests {
                 transcription: None,
             })
             .unwrap();
-        let provider = storage
-            .save_asr_provider(provider_request(None, AsrApiKeyUpdate::Clear))
-            .unwrap();
+        let provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Clear);
         let generation = storage
             .begin_transcription_with_hotwords("hotword-meeting", &provider, None, Some(&saved))
             .unwrap();
@@ -4402,32 +4004,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    fn probe_request(id: Option<String>, api_key: AsrApiKeyUpdate) -> AsrProviderProbeRequest {
-        AsrProviderProbeRequest {
-            id,
-            kind: AsrProviderKind::OpenAiCompatible,
-            base_url: "http://draft.example.test/v1".into(),
-            model_id: "draft-model".into(),
-            api_key,
-        }
-    }
-
-    fn llm_provider_request(
-        id: Option<String>,
-        api_key: AsrApiKeyUpdate,
-    ) -> SaveLlmProviderRequest {
-        SaveLlmProviderRequest {
-            id,
-            name: "OpenAI".into(),
-            kind: LlmProviderKind::OpenAi,
-            base_url: "https://api.openai.com/v1".into(),
-            model_id: "test-model".into(),
-            input_token_budget: 32_768,
-            max_output_tokens: 4_096,
-            api_key,
-        }
-    }
-
     #[test]
     fn ai_templates_seed_four_stable_builtins() {
         let (root, storage) = test_storage();
@@ -4583,9 +4159,7 @@ mod tests {
                 transcription: None,
             })
             .unwrap();
-        let provider = storage
-            .save_llm_provider(llm_provider_request(None, AsrApiKeyUpdate::Clear))
-            .unwrap();
+        let provider = storage.save_test_text_provider(AsrApiKeyUpdate::Clear);
         let template = storage
             .list_ai_templates()
             .unwrap()
@@ -4688,55 +4262,6 @@ mod tests {
     }
 
     #[test]
-    fn llm_provider_keys_stay_in_rust_and_support_keep_and_clear() {
-        let (root, storage) = test_storage();
-        let saved = storage
-            .save_llm_provider(llm_provider_request(
-                None,
-                AsrApiKeyUpdate::Replace {
-                    value: "secret-key".into(),
-                },
-            ))
-            .unwrap();
-        assert!(saved.has_api_key);
-        assert!(storage.list_llm_providers().unwrap()[0].has_api_key);
-        assert_eq!(
-            storage.find_llm_provider(&saved.id).unwrap().api_key,
-            "secret-key"
-        );
-
-        let kept = storage
-            .save_llm_provider(llm_provider_request(
-                Some(saved.id.clone()),
-                AsrApiKeyUpdate::Keep,
-            ))
-            .unwrap();
-        assert!(kept.has_api_key);
-        assert_eq!(
-            storage.find_llm_provider(&saved.id).unwrap().api_key,
-            "secret-key"
-        );
-
-        let cleared = storage
-            .save_llm_provider(llm_provider_request(
-                Some(saved.id.clone()),
-                AsrApiKeyUpdate::Clear,
-            ))
-            .unwrap();
-        assert!(!cleared.has_api_key);
-        assert!(
-            storage
-                .find_llm_provider(&saved.id)
-                .unwrap()
-                .api_key
-                .is_empty()
-        );
-
-        drop(storage);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn custom_ai_templates_are_revisioned_and_archived_and_unused_providers_can_be_deleted() {
         let (root, storage) = test_storage();
         let first = storage
@@ -4773,16 +4298,11 @@ mod tests {
             .unwrap();
         assert!(archived.archived);
 
-        let provider = storage
-            .save_llm_provider(llm_provider_request(
-                None,
-                AsrApiKeyUpdate::Replace {
-                    value: "secret-key".into(),
-                },
-            ))
-            .unwrap();
-        storage.delete_llm_provider(&provider.id).unwrap();
-        assert!(storage.list_llm_providers().unwrap().is_empty());
+        let provider = storage.save_test_text_provider(AsrApiKeyUpdate::Replace {
+            value: "secret-key".into(),
+        });
+        storage.delete_model_provider(&provider.id).unwrap();
+        assert!(storage.list_model_providers().unwrap().is_empty());
 
         drop(storage);
         std::fs::remove_dir_all(root).unwrap();
@@ -4853,9 +4373,7 @@ mod tests {
                 transcription: None,
             })
             .unwrap();
-        let provider = storage
-            .save_llm_provider(llm_provider_request(None, AsrApiKeyUpdate::Clear))
-            .unwrap();
+        let provider = storage.save_test_text_provider(AsrApiKeyUpdate::Clear);
         let template = storage
             .list_ai_templates()
             .unwrap()
@@ -5014,9 +4532,7 @@ mod tests {
                 transcription: None,
             })
             .unwrap();
-        let provider = storage
-            .save_asr_provider(provider_request(None, AsrApiKeyUpdate::Clear))
-            .unwrap();
+        let provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Clear);
         let generation = storage
             .begin_transcription("meeting", &provider, None)
             .unwrap();
@@ -5223,9 +4739,7 @@ mod tests {
                 transcription: None,
             })
             .unwrap();
-        let provider = storage
-            .save_asr_provider(provider_request(None, AsrApiKeyUpdate::Clear))
-            .unwrap();
+        let provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Clear);
         let generation = speaker_test_generation(storage, id, &provider);
         (provider, generation)
     }
@@ -5676,17 +5190,17 @@ mod tests {
         })
         .unwrap();
         let settings = storage.settings().unwrap();
-        assert_eq!(settings.active_asr_provider_id, None);
+        assert_eq!(settings.transcription_model_id, None);
         assert!(!settings.auto_transcribe);
         assert_eq!(settings.auto_transcribe_hotword_list_id, None);
-        assert!(storage.list_asr_providers().unwrap().is_empty());
+        assert!(storage.list_model_providers().unwrap().is_empty());
         let table_count: i64 = storage
             .connection
             .lock()
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master
                  WHERE type = 'table' AND name IN
-                   ('asr_providers', 'transcriptions', 'transcription_chunks',
+                   ('model_providers', 'transcriptions', 'transcription_chunks',
                     'hotword_lists', 'hotword_entries')",
                 [],
                 |row| row.get(0),
@@ -5705,142 +5219,6 @@ mod tests {
                 .collect::<std::collections::HashSet<_>>()
         };
         assert!(transcription_columns.contains("hotword_snapshot_json"));
-        drop(storage);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn api_key_updates_are_masked_and_support_keep_replace_and_clear() {
-        let (root, storage) = test_storage();
-        let provider = storage
-            .save_asr_provider(provider_request(
-                None,
-                AsrApiKeyUpdate::Replace {
-                    value: "first-secret".into(),
-                },
-            ))
-            .unwrap();
-        assert!(provider.has_api_key);
-        assert!(storage.list_asr_providers().unwrap()[0].has_api_key);
-        assert_eq!(
-            storage.find_asr_provider(&provider.id).unwrap().api_key,
-            "first-secret"
-        );
-
-        storage
-            .save_asr_provider(provider_request(
-                Some(provider.id.clone()),
-                AsrApiKeyUpdate::Keep,
-            ))
-            .unwrap();
-        assert_eq!(
-            storage.find_asr_provider(&provider.id).unwrap().api_key,
-            "first-secret"
-        );
-        storage
-            .save_asr_provider(provider_request(
-                Some(provider.id.clone()),
-                AsrApiKeyUpdate::Replace {
-                    value: "second-secret".into(),
-                },
-            ))
-            .unwrap();
-        assert_eq!(
-            storage.find_asr_provider(&provider.id).unwrap().api_key,
-            "second-secret"
-        );
-        let cleared = storage
-            .save_asr_provider(provider_request(
-                Some(provider.id.clone()),
-                AsrApiKeyUpdate::Clear,
-            ))
-            .unwrap();
-        assert!(!cleared.has_api_key);
-        assert!(
-            storage
-                .find_asr_provider(&provider.id)
-                .unwrap()
-                .api_key
-                .is_empty()
-        );
-        let secure_delete: i64 = storage
-            .connection
-            .lock()
-            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(secure_delete, 1);
-        drop(storage);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn probe_credentials_use_draft_values_without_persisting_them() {
-        let (root, storage) = test_storage();
-        let provider = storage
-            .save_asr_provider(provider_request(
-                None,
-                AsrApiKeyUpdate::Replace {
-                    value: "saved-secret".into(),
-                },
-            ))
-            .unwrap();
-
-        let kept = storage
-            .asr_probe_credentials(probe_request(
-                Some(provider.id.clone()),
-                AsrApiKeyUpdate::Keep,
-            ))
-            .unwrap();
-        assert_eq!(kept.api_key, "saved-secret");
-        assert_eq!(kept.provider.base_url, "http://draft.example.test/v1");
-        assert_eq!(kept.provider.model_id, "draft-model");
-        assert_eq!(kept.provider.kind, AsrProviderKind::OpenAiCompatible);
-
-        let replaced = storage
-            .asr_probe_credentials(probe_request(
-                Some(provider.id.clone()),
-                AsrApiKeyUpdate::Replace {
-                    value: "temporary-secret".into(),
-                },
-            ))
-            .unwrap();
-        assert_eq!(replaced.api_key, "temporary-secret");
-        let cleared = storage
-            .asr_probe_credentials(probe_request(
-                Some(provider.id.clone()),
-                AsrApiKeyUpdate::Clear,
-            ))
-            .unwrap();
-        assert!(cleared.api_key.is_empty());
-        let unsaved = storage
-            .asr_probe_credentials(probe_request(None, AsrApiKeyUpdate::Keep))
-            .unwrap();
-        assert!(unsaved.api_key.is_empty());
-
-        let persisted = storage.find_asr_provider(&provider.id).unwrap();
-        assert_eq!(persisted.api_key, "saved-secret");
-        assert_eq!(persisted.provider.base_url, provider.base_url);
-        assert_eq!(persisted.provider.model_id, provider.model_id);
-        drop(storage);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn deleting_provider_clears_default_and_auto_transcribe() {
-        let (root, storage) = test_storage();
-        let provider = storage
-            .save_asr_provider(provider_request(None, AsrApiKeyUpdate::Keep))
-            .unwrap();
-        let mut settings = storage.settings().unwrap();
-        settings.active_asr_provider_id = Some(provider.id.clone());
-        settings.auto_transcribe = true;
-        storage.save_settings(&settings).unwrap();
-
-        storage.delete_asr_provider(&provider.id).unwrap();
-
-        let settings = storage.settings().unwrap();
-        assert_eq!(settings.active_asr_provider_id, None);
-        assert!(!settings.auto_transcribe);
         drop(storage);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -5865,9 +5243,7 @@ mod tests {
             transcription: None,
         };
         storage.insert_recording(&recording).unwrap();
-        let provider = storage
-            .save_asr_provider(provider_request(None, AsrApiKeyUpdate::Keep))
-            .unwrap();
+        let provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Keep);
         let generation = storage
             .begin_transcription(&recording.id, &provider, None)
             .unwrap();
@@ -5920,9 +5296,7 @@ mod tests {
             transcription: None,
         };
         storage.insert_recording(&recording).unwrap();
-        let provider = storage
-            .save_asr_provider(provider_request(None, AsrApiKeyUpdate::Keep))
-            .unwrap();
+        let provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Keep);
         let invalid_count = storage
             .begin_transcription(&recording.id, &provider, Some(65))
             .unwrap_err();
@@ -5988,9 +5362,7 @@ mod tests {
     #[test]
     fn local_transcription_queue_does_not_claim_upload_or_remote_queue_progress() {
         let (root, storage) = test_storage();
-        let base_provider = storage
-            .save_asr_provider(provider_request(None, AsrApiKeyUpdate::Keep))
-            .unwrap();
+        let base_provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Keep);
         for kind in [
             AsrProviderKind::FunAsr,
             AsrProviderKind::DashScope,
@@ -6112,9 +5484,7 @@ mod tests {
                 transcription: None,
             })
             .unwrap();
-        let provider = storage
-            .save_asr_provider(provider_request(None, AsrApiKeyUpdate::Keep))
-            .unwrap();
+        let provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Keep);
         let generation = storage
             .begin_transcription("long", &provider, None)
             .unwrap();
@@ -6189,9 +5559,7 @@ mod tests {
     #[test]
     fn dashscope_selects_segmented_protocol_over_two_hours_and_tracks_segments() {
         let (root, storage) = test_storage();
-        let mut provider = storage
-            .save_asr_provider(provider_request(None, AsrApiKeyUpdate::Keep))
-            .unwrap();
+        let mut provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Keep);
         provider.kind = AsrProviderKind::DashScope;
         provider.capabilities = provider.kind.capabilities();
         provider.base_url = "https://dashscope.aliyuncs.com/api/v1".into();
@@ -6290,9 +5658,7 @@ mod tests {
             transcription: None,
         };
         storage.insert_recording(&recording).unwrap();
-        let mut provider = storage
-            .save_asr_provider(provider_request(None, AsrApiKeyUpdate::Keep))
-            .unwrap();
+        let mut provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Keep);
         provider.kind = AsrProviderKind::DashScope;
         provider.capabilities = provider.kind.capabilities();
         provider.base_url = "https://dashscope.aliyuncs.com/api/v1".into();
@@ -6365,9 +5731,7 @@ mod tests {
             transcription: None,
         };
         storage.insert_recording(&recording).unwrap();
-        let funasr = storage
-            .save_asr_provider(provider_request(None, AsrApiKeyUpdate::Keep))
-            .unwrap();
+        let funasr = storage.save_test_speech_provider(AsrApiKeyUpdate::Keep);
         let first = storage
             .begin_transcription(&recording.id, &funasr, Some(2))
             .unwrap();
@@ -6552,5 +5916,711 @@ mod tests {
 
         drop(storage);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn speech_model_request(provider_id: &str, model_id: &str) -> SaveProviderModelRequest {
+        SaveProviderModelRequest {
+            id: None,
+            provider_id: provider_id.into(),
+            model_type: ModelType::Speech,
+            model_id: model_id.into(),
+            input_token_budget: None,
+            max_output_tokens: None,
+        }
+    }
+
+    fn text_model_request(provider_id: &str, model_id: &str) -> SaveProviderModelRequest {
+        SaveProviderModelRequest {
+            id: None,
+            provider_id: provider_id.into(),
+            model_type: ModelType::Text,
+            model_id: model_id.into(),
+            input_token_budget: Some(32_768),
+            max_output_tokens: Some(4_096),
+        }
+    }
+
+    fn dashscope_request(id: Option<String>, api_key: AsrApiKeyUpdate) -> SaveModelProviderRequest {
+        SaveModelProviderRequest {
+            id,
+            name: "阿里云百炼".into(),
+            kind: ModelProviderKind::DashScope,
+            base_url: String::new(),
+            api_key,
+        }
+    }
+
+    #[test]
+    fn one_dashscope_provider_serves_speech_and_text_models_with_one_key() {
+        let (root, storage) = test_storage();
+        let provider = storage
+            .save_model_provider(dashscope_request(
+                None,
+                AsrApiKeyUpdate::Replace {
+                    value: "shared-secret".into(),
+                },
+            ))
+            .unwrap();
+        assert_eq!(provider.base_url, "https://dashscope.aliyuncs.com/api/v1");
+        assert!(provider.has_api_key);
+        let speech = storage
+            .save_provider_model(speech_model_request(
+                &provider.id,
+                "qwen-audio-3.0-asr-flash-filetrans",
+            ))
+            .unwrap();
+        let text = storage
+            .save_provider_model(text_model_request(&provider.id, "qwen-plus"))
+            .unwrap();
+
+        let speech_credentials = storage.speech_credentials(&speech.id).unwrap();
+        assert_eq!(speech_credentials.api_key, "shared-secret");
+        assert_eq!(speech_credentials.provider.kind, AsrProviderKind::DashScope);
+        assert_eq!(
+            speech_credentials.provider.base_url,
+            "https://dashscope.aliyuncs.com/api/v1"
+        );
+        let text_credentials = storage.text_credentials(&text.id).unwrap();
+        assert_eq!(text_credentials.api_key, "shared-secret");
+        assert_eq!(
+            text_credentials.provider.kind,
+            LlmProviderKind::OpenAiCompatible
+        );
+        assert_eq!(
+            text_credentials.provider.base_url,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        );
+        assert_eq!(text_credentials.provider.model_id, "qwen-plus");
+        assert_eq!(text_credentials.provider.input_token_budget, 32_768);
+        assert!(storage.text_credentials(&speech.id).is_err());
+        assert!(storage.speech_credentials(&text.id).is_err());
+
+        let listed = storage.list_model_providers().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].models.len(), 2);
+        assert!(
+            storage
+                .save_provider_model(speech_model_request(&provider.id, "other-model"))
+                .is_err()
+        );
+        assert!(
+            storage
+                .save_provider_model(text_model_request(&provider.id, "qwen-plus"))
+                .is_err()
+        );
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn provider_types_limit_model_types_and_cannot_change() {
+        let (root, storage) = test_storage();
+        let openai = storage
+            .save_model_provider(SaveModelProviderRequest {
+                id: None,
+                name: "OpenAI".into(),
+                kind: ModelProviderKind::OpenAi,
+                base_url: String::new(),
+                api_key: AsrApiKeyUpdate::Clear,
+            })
+            .unwrap();
+        assert_eq!(openai.base_url, "https://api.openai.com/v1");
+        assert!(
+            storage
+                .save_provider_model(speech_model_request(&openai.id, "whisper-1"))
+                .is_err()
+        );
+        let funasr = storage.save_test_speech_provider(AsrApiKeyUpdate::Clear);
+        assert!(
+            storage
+                .save_provider_model(text_model_request(&funasr.id, "qwen"))
+                .is_err()
+        );
+        let mut limits = text_model_request(&openai.id, "gpt");
+        limits.input_token_budget = Some(10);
+        assert!(storage.save_provider_model(limits).is_err());
+        let mut missing = text_model_request(&openai.id, "gpt");
+        missing.max_output_tokens = None;
+        assert!(storage.save_provider_model(missing).is_err());
+        let text = storage
+            .save_provider_model(text_model_request(&openai.id, "gpt"))
+            .unwrap();
+        let mut moved = text_model_request(&funasr.id, "gpt");
+        moved.id = Some(text.id.clone());
+        assert!(storage.save_provider_model(moved).is_err());
+        assert!(
+            storage
+                .save_model_provider(SaveModelProviderRequest {
+                    id: Some(openai.id.clone()),
+                    name: "OpenAI".into(),
+                    kind: ModelProviderKind::OpenAiCompatible,
+                    base_url: "https://api.openai.com/v1".into(),
+                    api_key: AsrApiKeyUpdate::Keep,
+                })
+                .is_err()
+        );
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn provider_keys_stay_in_rust_and_support_keep_replace_and_clear() {
+        let (root, storage) = test_storage();
+        let provider = storage
+            .save_model_provider(dashscope_request(
+                None,
+                AsrApiKeyUpdate::Replace {
+                    value: "first-secret".into(),
+                },
+            ))
+            .unwrap();
+        let other = storage
+            .save_model_provider(SaveModelProviderRequest {
+                id: None,
+                name: "另一个百炼".into(),
+                kind: ModelProviderKind::OpenAiCompatible,
+                base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+                api_key: AsrApiKeyUpdate::Replace {
+                    value: "first-secret".into(),
+                },
+            })
+            .unwrap();
+        assert_eq!(other.shared_key_with, vec!["阿里云百炼".to_owned()]);
+        let serialized = serde_json::to_string(&storage.list_model_providers().unwrap()).unwrap();
+        assert!(!serialized.contains("first-secret"));
+        assert_eq!(
+            storage.find_asr_provider(&provider.id).unwrap().api_key,
+            "first-secret"
+        );
+
+        storage
+            .save_model_provider(dashscope_request(
+                Some(provider.id.clone()),
+                AsrApiKeyUpdate::Keep,
+            ))
+            .unwrap();
+        assert_eq!(
+            storage.find_asr_provider(&provider.id).unwrap().api_key,
+            "first-secret"
+        );
+        let replaced = storage
+            .save_model_provider(dashscope_request(
+                Some(provider.id.clone()),
+                AsrApiKeyUpdate::Replace {
+                    value: "second-secret".into(),
+                },
+            ))
+            .unwrap();
+        assert!(replaced.shared_key_with.is_empty());
+        let cleared = storage
+            .save_model_provider(dashscope_request(
+                Some(provider.id.clone()),
+                AsrApiKeyUpdate::Clear,
+            ))
+            .unwrap();
+        assert!(!cleared.has_api_key);
+        assert!(
+            storage
+                .find_asr_provider(&provider.id)
+                .unwrap()
+                .api_key
+                .is_empty()
+        );
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn probe_credentials_use_draft_values_without_persisting_them() {
+        let (root, storage) = test_storage();
+        let provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Replace {
+            value: "saved-secret".into(),
+        });
+        let probe = |api_key| ProviderModelProbeRequest {
+            provider: ModelProviderProbe {
+                id: Some(provider.id.clone()),
+                kind: ModelProviderKind::FunAsr,
+                base_url: "http://draft.example.test".into(),
+                api_key,
+            },
+            model_type: ModelType::Speech,
+            model_id: "draft-model".into(),
+            input_token_budget: None,
+            max_output_tokens: None,
+        };
+        let kept = storage
+            .probe_speech_credentials(probe(AsrApiKeyUpdate::Keep))
+            .unwrap();
+        assert_eq!(kept.api_key, "saved-secret");
+        assert_eq!(kept.provider.base_url, "http://draft.example.test/v1");
+        assert_eq!(kept.provider.model_id, "draft-model");
+        let replaced = storage
+            .probe_speech_credentials(probe(AsrApiKeyUpdate::Replace {
+                value: "temporary-secret".into(),
+            }))
+            .unwrap();
+        assert_eq!(replaced.api_key, "temporary-secret");
+        let unsaved = storage
+            .probe_text_credentials(ProviderModelProbeRequest {
+                provider: ModelProviderProbe {
+                    id: None,
+                    kind: ModelProviderKind::OpenAiCompatible,
+                    base_url: "http://localhost:11434/v1".into(),
+                    api_key: AsrApiKeyUpdate::Keep,
+                },
+                model_type: ModelType::Text,
+                model_id: "llama".into(),
+                input_token_budget: None,
+                max_output_tokens: None,
+            })
+            .unwrap();
+        assert!(unsaved.api_key.is_empty());
+        assert_eq!(unsaved.provider.max_output_tokens, 4_096);
+
+        let persisted = storage.find_asr_provider(&provider.id).unwrap();
+        assert_eq!(persisted.api_key, "saved-secret");
+        assert_eq!(persisted.provider.base_url, provider.base_url);
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn feature_models_check_types_and_block_deleting_what_they_use() {
+        let (root, storage) = test_storage();
+        let provider = storage
+            .save_model_provider(dashscope_request(None, AsrApiKeyUpdate::Clear))
+            .unwrap();
+        let speech = storage
+            .save_provider_model(speech_model_request(
+                &provider.id,
+                "qwen-audio-3.0-asr-flash-filetrans",
+            ))
+            .unwrap();
+        let text = storage
+            .save_provider_model(text_model_request(&provider.id, "qwen-plus"))
+            .unwrap();
+        assert!(
+            storage
+                .set_feature_model(FeatureModel::Transcription, Some(&text.id))
+                .is_err()
+        );
+        assert!(
+            storage
+                .set_feature_model(FeatureModel::AiDocument, Some("missing"))
+                .is_err()
+        );
+        storage
+            .set_feature_model(FeatureModel::Transcription, Some(&speech.id))
+            .unwrap();
+        let mut settings = storage
+            .set_feature_model(FeatureModel::AiDocument, Some(&text.id))
+            .unwrap();
+        settings.auto_transcribe = true;
+        storage.save_settings(&settings).unwrap();
+
+        let error = storage.delete_provider_model(&speech.id).unwrap_err();
+        assert!(error.to_string().contains("语音转写"));
+        let error = storage.delete_model_provider(&provider.id).unwrap_err();
+        assert!(error.to_string().contains("语音转写"));
+
+        let settings = storage
+            .set_feature_model(FeatureModel::Transcription, None)
+            .unwrap();
+        assert_eq!(settings.transcription_model_id, None);
+        assert!(!settings.auto_transcribe);
+        storage.delete_provider_model(&speech.id).unwrap();
+        let error = storage.delete_model_provider(&provider.id).unwrap_err();
+        assert!(error.to_string().contains("AI 文档"));
+        storage
+            .set_feature_model(FeatureModel::AiDocument, None)
+            .unwrap();
+        storage.delete_model_provider(&provider.id).unwrap();
+        assert!(storage.list_model_providers().unwrap().is_empty());
+        assert!(storage.provider_model(&text.id).is_err());
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn active_jobs_and_voiceprints_block_deleting_their_provider() {
+        let (root, storage) = test_storage();
+        let recording_path = storage.paths().default_recordings.join("meeting.ogg");
+        std::fs::write(&recording_path, b"audio").unwrap();
+        storage
+            .insert_recording(&RecordingItem {
+                id: "meeting".into(),
+                title: "产品周会".into(),
+                path: recording_path.to_string_lossy().into_owned(),
+                created_at: "2026-08-02T00:00:00Z".into(),
+                duration_ms: 10_000,
+                size_bytes: 5,
+                recovered: false,
+                origin: RecordingOrigin::Captured,
+                source_file_name: None,
+                source_format: None,
+                imported_at: None,
+                transcription: None,
+            })
+            .unwrap();
+        let provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Clear);
+        let model_id = storage.list_model_providers().unwrap()[0].models[0]
+            .id
+            .clone();
+        storage
+            .begin_transcription("meeting", &provider, None)
+            .unwrap();
+        let error = storage.delete_provider_model(&model_id).unwrap_err();
+        assert!(error.to_string().contains("取消任务"));
+        assert!(storage.delete_model_provider(&provider.id).is_err());
+        storage
+            .connection
+            .lock()
+            .execute("UPDATE transcriptions SET status = 'failed'", [])
+            .unwrap();
+        let mut settings = storage.settings().unwrap();
+        settings.voiceprint_provider_id = Some(provider.id.clone());
+        storage.save_settings(&settings).unwrap();
+        let error = storage.delete_model_provider(&provider.id).unwrap_err();
+        assert!(error.to_string().contains("声纹"));
+        settings.voiceprint_provider_id = None;
+        storage.save_settings(&settings).unwrap();
+        storage.delete_model_provider(&provider.id).unwrap();
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Recreates the provider tables as they were before model providers.
+    fn install_legacy_provider_schema(storage: &Storage) {
+        let connection = storage.connection.lock();
+        connection
+            .pragma_update(None, "foreign_keys", "OFF")
+            .unwrap();
+        let versions_sql: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'ai_document_versions'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let legacy_versions = versions_sql
+            .replacen(
+                "CREATE TABLE ai_document_versions",
+                "CREATE TABLE ai_document_versions_legacy",
+                1,
+            )
+            .replace(
+                "REFERENCES model_providers(id)",
+                "REFERENCES llm_providers(id)",
+            );
+        connection
+            .execute_batch(&format!(
+                "CREATE TABLE asr_providers (
+                   id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
+                   base_url TEXT NOT NULL, api_key TEXT NOT NULL DEFAULT '',
+                   model_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                 );
+                 CREATE TABLE llm_providers (
+                   id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
+                   base_url TEXT NOT NULL, api_key TEXT NOT NULL DEFAULT '',
+                   model_id TEXT NOT NULL,
+                   input_token_budget INTEGER NOT NULL DEFAULT 32768,
+                   max_output_tokens INTEGER NOT NULL DEFAULT 4096,
+                   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                 );
+                 {legacy_versions};
+                 INSERT INTO ai_document_versions_legacy SELECT * FROM ai_document_versions;
+                 DROP TABLE ai_document_versions;
+                 ALTER TABLE ai_document_versions_legacy RENAME TO ai_document_versions;
+                 INSERT INTO llm_providers SELECT id, name, kind, base_url, api_key, 'gpt-legacy',
+                   65536, 8192, created_at, updated_at FROM model_providers;
+                 DELETE FROM provider_models;
+                 DELETE FROM model_providers;"
+            ))
+            .unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .unwrap();
+    }
+
+    fn legacy_ai_version_fixture(storage: &Storage, root: &Path) -> LlmProvider {
+        let recording_path = storage.paths().default_recordings.join("legacy.ogg");
+        std::fs::write(&recording_path, b"audio").unwrap();
+        storage
+            .insert_recording(&RecordingItem {
+                id: "legacy-provider-meeting".into(),
+                title: "Legacy meeting".into(),
+                path: recording_path.to_string_lossy().into_owned(),
+                created_at: "2026-08-09T00:00:00Z".into(),
+                duration_ms: 10_000,
+                size_bytes: 5,
+                recovered: false,
+                origin: RecordingOrigin::Captured,
+                source_file_name: None,
+                source_format: None,
+                imported_at: None,
+                transcription: None,
+            })
+            .unwrap();
+        let provider = storage.save_test_text_provider(AsrApiKeyUpdate::Replace {
+            value: "llm-secret".into(),
+        });
+        let template = storage
+            .list_ai_templates()
+            .unwrap()
+            .into_iter()
+            .find(|template| template.builtin_key.as_deref() == Some("meeting_summary"))
+            .unwrap();
+        let document = storage
+            .create_ai_document("legacy-provider-meeting", &template.id, "Summary", "")
+            .unwrap();
+        storage
+            .insert_ai_document_version(NewAiVersion {
+                id: "legacy-provider-v1",
+                document_id: &document.id,
+                version_number: 1,
+                mode: AiGenerationMode::Create,
+                parent_version_id: None,
+                file_path: root.join("legacy-v001.md").to_string_lossy().as_ref(),
+                provider_id: &provider.id,
+                provider: &provider,
+                template: &template,
+                transcription_generation: 1,
+                speaker_names_json: "{}",
+                meeting_context: "",
+                document_requirements: "",
+                run_request: "",
+                estimated_input_tokens: 10,
+                request_body_json: "{}",
+            })
+            .unwrap();
+        provider
+    }
+
+    #[test]
+    fn migrates_legacy_providers_into_models_and_keeps_ids_and_history() {
+        let (root, storage) = test_storage();
+        let llm = legacy_ai_version_fixture(&storage, &root);
+        install_legacy_provider_schema(&storage);
+        {
+            let connection = storage.connection.lock();
+            connection
+                .execute_batch(
+                    "INSERT INTO asr_providers VALUES
+                       ('asr-dashscope', '百炼转写', 'dash_scope',
+                        'https://dashscope.aliyuncs.com/api/v1', 'asr-secret',
+                        'qwen-audio-3.0-asr-flash-filetrans', '2026-01-01', '2026-01-01'),
+                       ('asr-funasr', 'LAN', 'fun_asr', 'http://127.0.0.1:8000/v1', '',
+                        'sensevoice', '2026-01-02', '2026-01-02');
+                     INSERT INTO settings(key, value) VALUES
+                       ('active_asr_provider_id', 'asr-dashscope'),
+                       ('voiceprint_provider_id', 'asr-funasr'),
+                       ('auto_transcribe', 'true');",
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO settings(key, value) VALUES('active_llm_provider_id', ?1)",
+                    [&llm.id],
+                )
+                .unwrap();
+        }
+        let paths = storage.paths().clone();
+        drop(storage);
+
+        let storage = Storage::open(paths.clone()).unwrap();
+        let providers = storage.list_model_providers().unwrap();
+        assert_eq!(providers.len(), 3);
+        let dashscope = providers
+            .iter()
+            .find(|provider| provider.id == "asr-dashscope")
+            .unwrap();
+        assert_eq!(dashscope.kind, ModelProviderKind::DashScope);
+        assert_eq!(dashscope.models.len(), 1);
+        assert_eq!(dashscope.models[0].model_type, ModelType::Speech);
+        let openai = providers
+            .iter()
+            .find(|provider| provider.id == llm.id)
+            .unwrap();
+        assert_eq!(openai.kind, ModelProviderKind::OpenAi);
+        assert_eq!(openai.models[0].model_id, "gpt-legacy");
+        assert_eq!(openai.models[0].input_token_budget, Some(65_536));
+        assert_eq!(openai.models[0].max_output_tokens, Some(8_192));
+
+        let settings = storage.settings().unwrap();
+        assert_eq!(
+            settings.transcription_model_id.as_deref(),
+            Some(dashscope.models[0].id.as_str())
+        );
+        assert_eq!(
+            settings.ai_document_model_id.as_deref(),
+            Some(openai.models[0].id.as_str())
+        );
+        assert_eq!(
+            settings.voiceprint_provider_id.as_deref(),
+            Some("asr-funasr")
+        );
+        assert!(settings.auto_transcribe);
+        assert_eq!(
+            storage.find_asr_provider("asr-dashscope").unwrap().api_key,
+            "asr-secret"
+        );
+        assert_eq!(
+            storage
+                .text_credentials(&openai.models[0].id)
+                .unwrap()
+                .api_key,
+            "llm-secret"
+        );
+        {
+            let connection = storage.connection.lock();
+            for table in ["asr_providers", "llm_providers"] {
+                assert!(!table_exists_for_test(&connection, table));
+            }
+            let versions_sql: String = connection
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE name = 'ai_document_versions'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(versions_sql.contains("REFERENCES model_providers(id)"));
+            let (provider_id, provider_name): (String, String) = connection
+                .query_row(
+                    "SELECT provider_id, provider_name FROM ai_document_versions
+                     WHERE id = 'legacy-provider-v1'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(provider_id, llm.id);
+            assert_eq!(provider_name, "OpenAI");
+            let legacy_keys: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM settings
+                     WHERE key IN ('active_asr_provider_id', 'active_llm_provider_id')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(legacy_keys, 0);
+        }
+        let backup = paths
+            .database
+            .with_file_name("nota.db.before-model-providers.bak");
+        assert!(backup.is_file());
+
+        // Deleting the provider keeps the version and clears its reference.
+        storage
+            .set_feature_model(FeatureModel::AiDocument, None)
+            .unwrap();
+        storage
+            .connection
+            .lock()
+            .execute("UPDATE ai_document_versions SET status = 'failed'", [])
+            .unwrap();
+        storage.delete_model_provider(&llm.id).unwrap();
+        let provider_id: Option<String> = storage
+            .connection
+            .lock()
+            .query_row(
+                "SELECT provider_id FROM ai_document_versions WHERE id = 'legacy-provider-v1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(provider_id, None);
+
+        drop(storage);
+        let reopened = Storage::open(paths).unwrap();
+        assert_eq!(reopened.list_model_providers().unwrap().len(), 2);
+        drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migration_gives_a_colliding_legacy_llm_provider_a_new_id() {
+        let (root, storage) = test_storage();
+        let llm = legacy_ai_version_fixture(&storage, &root);
+        install_legacy_provider_schema(&storage);
+        storage
+            .connection
+            .lock()
+            .execute(
+                "INSERT INTO asr_providers VALUES
+                   (?1, 'LAN', 'fun_asr', 'http://127.0.0.1:8000/v1', '', 'sensevoice',
+                    '2026-01-02', '2026-01-02')",
+                [&llm.id],
+            )
+            .unwrap();
+        let paths = storage.paths().clone();
+        drop(storage);
+
+        let storage = Storage::open(paths).unwrap();
+        let providers = storage.list_model_providers().unwrap();
+        assert_eq!(providers.len(), 2);
+        let funasr = providers
+            .iter()
+            .find(|provider| provider.id == llm.id)
+            .unwrap();
+        assert_eq!(funasr.kind, ModelProviderKind::FunAsr);
+        let openai = providers
+            .iter()
+            .find(|provider| provider.kind == ModelProviderKind::OpenAi)
+            .unwrap();
+        assert_ne!(openai.id, llm.id);
+        let provider_id: String = storage
+            .connection
+            .lock()
+            .query_row(
+                "SELECT provider_id FROM ai_document_versions WHERE id = 'legacy-provider-v1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(provider_id, openai.id);
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_provider_migration_rolls_back_and_keeps_legacy_tables() {
+        let (root, storage) = test_storage();
+        install_legacy_provider_schema(&storage);
+        storage
+            .connection
+            .lock()
+            .execute_batch(
+                "INSERT INTO asr_providers VALUES
+                   ('asr-1', 'LAN', 'fun_asr', 'http://127.0.0.1:8000/v1', '', 'sensevoice',
+                    '2026-01-02', '2026-01-02');
+                 INSERT INTO model_providers
+                   VALUES('asr-1', 'conflict', 'fun_asr', 'http://x/v1', '', 'now', 'now');",
+            )
+            .unwrap();
+        let paths = storage.paths().clone();
+        drop(storage);
+
+        assert!(Storage::open(paths.clone()).is_err());
+        let connection = Connection::open(&paths.database).unwrap();
+        assert!(table_exists_for_test(&connection, "asr_providers"));
+        assert!(table_exists_for_test(&connection, "llm_providers"));
+        let rows: i64 = connection
+            .query_row("SELECT COUNT(*) FROM asr_providers", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        drop(connection);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn table_exists_for_test(connection: &Connection, name: &str) -> bool {
+        connection
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [name],
+                |_| Ok(()),
+            )
+            .optional()
+            .unwrap()
+            .is_some()
     }
 }

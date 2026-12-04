@@ -6,7 +6,7 @@ export function ProviderManagerShell(props: {
   description: string;
   listTitle: string;
   count: number;
-  onBack: () => void;
+  onBack?: () => void;
   onAdd: () => void;
   list: ReactNode;
   detail: ReactNode;
@@ -14,9 +14,11 @@ export function ProviderManagerShell(props: {
   return (
     <section className="settings-manager-page">
       <header className="settings-manager-header">
-        <button type="button" className="settings-back-button" onClick={props.onBack}>
-          <ArrowLeft size={17} /> 返回
-        </button>
+        {props.onBack ? (
+          <button type="button" className="settings-back-button" onClick={props.onBack}>
+            <ArrowLeft size={17} /> 返回
+          </button>
+        ) : <span aria-hidden="true" />}
         <div>
           <h1>{props.title}</h1>
           <p>{props.description}</p>

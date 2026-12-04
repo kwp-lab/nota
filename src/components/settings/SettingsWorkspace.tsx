@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Bot,
+  Boxes,
   CheckCircle2,
   FileText,
   Info,
@@ -20,8 +21,7 @@ import {
   DiagnosticsSettingsPage,
   ShortcutsSettingsPage,
 } from "./pages/UtilitySettingsPages";
-import { AsrProviderManager } from "./providers/AsrProviderManager";
-import { LlmProviderManager } from "./providers/LlmProviderManager";
+import { ModelProviderManager } from "./providers/ModelProviderManager";
 import { AiTemplateManager } from "./templates/AiTemplateManager";
 import {
   parentSettingsRoute,
@@ -37,6 +37,7 @@ const navigation: Array<{
   { route: "recording", label: "录音与保存", icon: Mic },
   { route: "transcription", label: "语音转写", icon: Settings2 },
   { route: "aiDocuments", label: "AI 文档", icon: Bot },
+  { route: "modelProviders", label: "模型供应商", icon: Boxes },
   { route: "shortcuts", label: "快捷键", icon: Keyboard },
   { route: "diagnostics", label: "诊断", icon: FileText },
   { route: "about", label: "关于", icon: Info },
@@ -45,7 +46,6 @@ const navigation: Array<{
 export function SettingsWorkspace(props: SettingsWorkspaceProps) {
   const controller = props.controller;
   const [editorDirty, setEditorDirty] = useState(false);
-  const [asrReturnRoute, setAsrReturnRoute] = useState<"setup" | "transcription">("transcription");
   const activeRoute = parentSettingsRoute(props.route);
 
   useEffect(() => {
@@ -67,10 +67,7 @@ export function SettingsWorkspace(props: SettingsWorkspaceProps) {
           <SetupPage
             model={props.model}
             controller={controller}
-            onManageProviders={() => {
-              setAsrReturnRoute("setup");
-              requestRoute("asrProviders");
-            }}
+            onManageProviders={() => requestRoute("modelProviders")}
           />
         );
       case "recording":
@@ -80,19 +77,7 @@ export function SettingsWorkspace(props: SettingsWorkspaceProps) {
           <TranscriptionSettingsPage
             model={props.model}
             controller={controller}
-            onManageProviders={() => {
-              setAsrReturnRoute("transcription");
-              requestRoute("asrProviders");
-            }}
-          />
-        );
-      case "asrProviders":
-        return (
-          <AsrProviderManager
-            model={props.model}
-            controller={controller}
-            onBack={() => props.onRouteChange(asrReturnRoute)}
-            onDirtyChange={setEditorDirty}
+            onManageProviders={() => requestRoute("modelProviders")}
           />
         );
       case "aiDocuments":
@@ -100,16 +85,15 @@ export function SettingsWorkspace(props: SettingsWorkspaceProps) {
           <AiDocumentsSettingsPage
             model={props.model}
             controller={controller}
-            onManageProviders={() => requestRoute("llmProviders")}
+            onManageProviders={() => requestRoute("modelProviders")}
             onManageTemplates={() => requestRoute("aiTemplates")}
           />
         );
-      case "llmProviders":
+      case "modelProviders":
         return (
-          <LlmProviderManager
+          <ModelProviderManager
             model={props.model}
             controller={controller}
-            onBack={() => props.onRouteChange("aiDocuments")}
             onDirtyChange={setEditorDirty}
           />
         );

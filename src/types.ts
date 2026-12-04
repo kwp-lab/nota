@@ -144,27 +144,15 @@ export interface AppSettings {
   shortcutsEnabled: boolean;
   toggleShortcut: string;
   stopShortcut: string;
-  activeAsrProviderId: string | null;
+  transcriptionModelId: string | null;
   voiceprintProviderId: string | null;
   autoTranscribe: boolean;
   autoTranscribeHotwordListId?: string | null;
-  activeLlmProviderId: string | null;
+  aiDocumentModelId: string | null;
   hiddenCaptureExecutables: string[];
 }
 
 export type AsrProviderKind = "funAsr" | "openAiCompatible" | "dashScope";
-
-export interface AsrProviderCapabilities {
-  wholeMeeting: boolean;
-  diarization: boolean;
-  speakerCountMin: number | null;
-  speakerCountMax: number | null;
-  voiceprintAnalysis: boolean;
-  modelDiscovery: boolean;
-  cloudUpload: boolean;
-  maxReliableAudioSeconds: number | null;
-  hotwordMode?: "unsupported" | "inline" | "modelDependent";
-}
 
 export interface ModelHotwordCapabilities {
   supported: boolean;
@@ -178,46 +166,10 @@ export interface ModelHotwordCapabilities {
   maxSuperHotwords: number | null;
 }
 
-export interface AsrProvider {
-  id: string;
-  name: string;
-  kind: AsrProviderKind;
-  baseUrl: string;
-  modelId: string;
-  hasApiKey: boolean;
-  capabilities: AsrProviderCapabilities;
-  createdAt: string;
-  updatedAt: string;
-}
-
 export type AsrApiKeyUpdate =
   | { kind: "keep" }
   | { kind: "replace"; value: string }
   | { kind: "clear" };
-
-export interface SaveAsrProviderRequest {
-  id: string | null;
-  name: string;
-  kind: AsrProviderKind;
-  baseUrl: string;
-  modelId: string;
-  apiKey: AsrApiKeyUpdate;
-}
-
-export interface AsrProviderProbeRequest {
-  id: string | null;
-  kind: AsrProviderKind;
-  baseUrl: string;
-  modelId: string;
-  apiKey: AsrApiKeyUpdate;
-}
-
-export interface AsrModel {
-  id: string;
-  ownedBy: string | null;
-  ready: boolean | null;
-  hotwords?: ModelHotwordCapabilities | null;
-}
 
 export interface HotwordListSummary {
   id: string;
@@ -271,58 +223,81 @@ export interface TranscriptionOptions {
   hotwords: ModelHotwordCapabilities;
 }
 
-export interface AsrConnectionTest {
-  reachable: boolean;
-  level: "success" | "warning";
-  message: string;
-  models: AsrModel[];
-  device: string | null;
-}
-
 export type LlmProviderKind = "openAi" | "openAiCompatible";
 
-export interface LlmProvider {
+export type ModelProviderKind = "dashScope" | "openAi" | "openAiCompatible" | "funAsr";
+
+export type ModelType = "speech" | "text";
+
+export type FeatureModel = "transcription" | "aiDocument";
+
+export interface ProviderModel {
   id: string;
-  name: string;
-  kind: LlmProviderKind;
-  baseUrl: string;
+  providerId: string;
+  modelType: ModelType;
   modelId: string;
-  inputTokenBudget: number;
-  maxOutputTokens: number;
-  hasApiKey: boolean;
+  inputTokenBudget: number | null;
+  maxOutputTokens: number | null;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface SaveLlmProviderRequest {
+export interface ModelProvider {
+  id: string;
+  name: string;
+  kind: ModelProviderKind;
+  baseUrl: string;
+  hasApiKey: boolean;
+  sharedKeyWith: string[];
+  models: ProviderModel[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SaveModelProviderRequest {
   id: string | null;
   name: string;
-  kind: LlmProviderKind;
+  kind: ModelProviderKind;
   baseUrl: string;
-  modelId: string;
-  inputTokenBudget: number;
-  maxOutputTokens: number;
   apiKey: AsrApiKeyUpdate;
 }
 
-export interface LlmProviderProbeRequest {
+export interface SaveProviderModelRequest {
   id: string | null;
-  kind: LlmProviderKind;
-  baseUrl: string;
+  providerId: string;
+  modelType: ModelType;
   modelId: string;
-  inputTokenBudget: number;
-  maxOutputTokens: number;
+  inputTokenBudget: number | null;
+  maxOutputTokens: number | null;
+}
+
+export interface ModelProviderProbe {
+  id: string | null;
+  kind: ModelProviderKind;
+  baseUrl: string;
   apiKey: AsrApiKeyUpdate;
 }
 
-export interface LlmModel {
+export interface ProviderModelProbeRequest {
+  provider: ModelProviderProbe;
+  modelType: ModelType;
+  modelId: string;
+  inputTokenBudget: number | null;
+  maxOutputTokens: number | null;
+}
+
+export interface DiscoveredModel {
   id: string;
   ownedBy: string | null;
+  ready: boolean | null;
 }
 
-export interface LlmConnectionTest {
+export interface ModelConnectionTest {
   reachable: boolean;
+  level: "success" | "warning";
   message: string;
+  models: DiscoveredModel[];
+  device: string | null;
 }
 
 export type TranscriptionStatus =
@@ -579,8 +554,7 @@ export interface AiGenerationDraftRequest {
   meetingContext: string;
   documentRequirements: string;
   runRequest: string;
-  providerId: string | null;
-  modelId: string | null;
+  modelRef: string | null;
 }
 
 export interface AiGenerationRequest extends AiGenerationDraftRequest {

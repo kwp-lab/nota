@@ -242,19 +242,28 @@ application sidebar remains visible, while the normal page header and footer
 are removed so the settings hierarchy owns the available height.
 
 - The settings category navigation is a persistent `200 px` grid track. It
-  never collapses or hides, including on Provider and template management
-  routes. A selected management route highlights its parent category.
+  never collapses or hides, including on model-provider and template
+  management routes. A selected management route highlights its parent
+  category; 模型供应商 is its own category and has no back button.
 - Ordinary preference pages use one readable column of stacked
   `SettingsCard` rows. A card contains one icon, a primary label, optional
   supporting text, and one trailing control or navigation affordance. It must
   not become a second nested navigation system.
 - Provider and template management pages use three conceptual columns: the
   persistent category navigation, a `260 px` resource list, and a scrollable
-  detail editor. ASR and LLM editors share this shell and its feedback/action
-  treatments, but keep type-specific fields and validation.
-- The Alibaba Cloud Model Studio ASR editor keeps its model fixed while making
-  the API root editable. Concise helper text is programmatically associated
-  with that URL field and explains the required HTTPS `/api/v1` form.
+  detail editor. The model-provider editor places the provider's connection
+  fields and their save actions first, then a 模型 section: one bordered row
+  per model with a type badge, a success-toned badge for the feature that uses
+  it, and labeled compact 测试, 编辑, and 删除 buttons. Adding or editing a model
+  opens one dashed inline form with its own test and save actions.
+- The Alibaba Cloud Model Studio editor keeps its speech model fixed while
+  making the API root editable. Concise helper text is programmatically
+  associated with that URL field and explains the required HTTPS `/api/v1`
+  form.
+- Feature pages and the AI generation dialog select a model from one native
+  select with an option group per provider and labels in the form
+  "供应商 / 模型 ID". Models of a provider missing a required key are disabled
+  and labeled 缺少 API Key.
 - Explicit-save editors keep their actions in a stable detail footer. Built-in
   templates use the same detail region in a read-only state; custom templates
   may be edited, saved, or archived.

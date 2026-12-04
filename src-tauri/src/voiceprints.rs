@@ -3,9 +3,9 @@ use crate::asr::{
     analyze_speaker_samples, fetch_speaker_embedding_capabilities, write_pcm16_wav,
 };
 use crate::models::{
-    AsrProviderCredentials, AsrProviderKind, ParticipantProfile, SpeakerIdentificationAssignment,
-    SpeakerIdentificationCandidate, SpeakerIdentificationSession, SpeakerSampleStatus,
-    TranscriptSegment,
+    AsrProviderCredentials, AsrProviderKind, ModelProviderKind, ParticipantProfile,
+    SpeakerIdentificationAssignment, SpeakerIdentificationCandidate, SpeakerIdentificationSession,
+    SpeakerSampleStatus, TranscriptSegment,
 };
 use crate::storage::{Storage, VoiceprintEnrollment};
 use anyhow::{Context, Result, bail};
@@ -401,20 +401,20 @@ impl VoiceprintManager {
             .map(ToOwned::to_owned)
             .or(settings.voiceprint_provider_id)
             .or_else(|| {
-                settings.active_asr_provider_id.and_then(|id| {
+                settings.transcription_model_id.and_then(|model_ref| {
                     self.storage
-                        .find_asr_provider(&id)
+                        .model_provider_kind(&model_ref)
                         .ok()
-                        .filter(|provider| provider.provider.kind == AsrProviderKind::FunAsr)
-                        .map(|_| id)
+                        .filter(|(_, kind)| *kind == ModelProviderKind::FunAsr)
+                        .map(|(provider_id, _)| provider_id)
                 })
             })
             .or_else(|| {
                 self.storage
-                    .list_asr_providers()
+                    .list_model_providers()
                     .ok()?
                     .into_iter()
-                    .find(|provider| provider.kind == AsrProviderKind::FunAsr)
+                    .find(|provider| provider.kind == ModelProviderKind::FunAsr)
                     .map(|provider| provider.id)
             })
             .context("请先在声纹管理中选择一个 Nota ASR Server")?;
@@ -671,9 +671,7 @@ mod tests {
 
     #[test]
     fn session_save_requires_individual_consent_and_rejects_ineligible_enrollment() {
-        use crate::models::{
-            AsrApiKeyUpdate, RecordingItem, RecordingOrigin, SaveAsrProviderRequest,
-        };
+        use crate::models::{AsrApiKeyUpdate, RecordingItem, RecordingOrigin};
         use crate::paths::AppPaths;
         let root =
             std::env::temp_dir().join(format!("nota-speaker-consent-test-{}", Uuid::new_v4()));
@@ -705,16 +703,7 @@ mod tests {
                 transcription: None,
             })
             .unwrap();
-        let provider = storage
-            .save_asr_provider(SaveAsrProviderRequest {
-                id: None,
-                name: "Test".into(),
-                kind: AsrProviderKind::FunAsr,
-                base_url: "http://127.0.0.1:8000/v1".into(),
-                model_id: "sensevoice".into(),
-                api_key: AsrApiKeyUpdate::Clear,
-            })
-            .unwrap();
+        let provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Clear);
         let generation = storage
             .begin_transcription("meeting", &provider, None)
             .unwrap();

@@ -22,7 +22,8 @@ import {
   withAiDocumentPrintRoot,
 } from "../ai-document-pdf";
 import { estimateAiRequestInputTokens } from "../ai-token-estimate";
-import { llmProviderReady } from "../llm";
+import { DEFAULT_INPUT_TOKEN_BUDGET, modelsOfType, providerReady } from "../modelProviders";
+import { ModelOptions } from "./ModelOptions";
 import { AiGenerationDetailsDrawer } from "./AiGenerationDetailsDrawer";
 import type { ToastOptions } from "./ToastRegion";
 import { AppTooltip } from "./AppTooltip";
@@ -38,7 +39,7 @@ import type {
   AiGenerationRequestPreview,
   AiTemplate,
   AiWorkspace,
-  LlmProvider,
+  ModelProvider,
   RecordingItem,
   TranscriptDocument,
 } from "../types";
@@ -46,8 +47,8 @@ import type {
 interface AiDocumentsPanelProps {
   recording: RecordingItem;
   transcript: TranscriptDocument | null;
-  providers: LlmProvider[];
-  activeProviderId: string | null;
+  providers: ModelProvider[];
+  activeModelId: string | null;
   onMessage: (type: "success" | "error", message: string, options?: ToastOptions) => void;
 }
 
@@ -60,8 +61,7 @@ interface GenerationDialogState {
   meetingContext: string;
   documentRequirements: string;
   runRequest: string;
-  providerId: string;
-  modelId: string;
+  modelRef: string;
 }
 
 /** Suggests a title that does not repeat an existing document title in this meeting. */
@@ -100,7 +100,7 @@ const isSpeakerTemplate = (template: AiTemplate) => template.requiresSpeakerLabe
 const tokenFormatter = new Intl.NumberFormat("zh-CN");
 
 const formatTokenUsage = (value: number | null) =>
-  value === null ? "Provider 未返回" : `${tokenFormatter.format(value)} tokens`;
+  value === null ? "供应商未返回" : `${tokenFormatter.format(value)} tokens`;
 
 const isJsonContainer = (value: unknown): value is object | unknown[] =>
   value !== null && typeof value === "object";
@@ -324,11 +324,11 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
     () => generationTemplates.filter((template) => !isSpeakerTemplate(template) || speakerLabelsAvailable),
     [generationTemplates, speakerLabelsAvailable],
   );
-  const availableProviders = useMemo(
-    () => props.providers.filter(llmProviderReady),
+  const availableModels = useMemo(
+    () => modelsOfType(props.providers, "text").filter(({ provider }) => providerReady(provider)),
     [props.providers],
   );
-  const canGenerateDocument = availableProviders.length > 0 && eligibleGenerationTemplates.length > 0;
+  const canGenerateDocument = availableModels.length > 0 && eligibleGenerationTemplates.length > 0;
   const canReadVersion = Boolean(
     selectedVersion?.status === "completed" && selectedVersion.fileState !== "missing",
   );
@@ -336,7 +336,7 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
     ? workspace?.templates.find((template) => template.id === selectedDocument.templateId) ?? null
     : null;
   const canCreateVersion = Boolean(
-    availableProviders.length
+    availableModels.length
     && selectedDocument
     && selectedTemplate
     && (!isSpeakerTemplate(selectedTemplate) || speakerLabelsAvailable),
@@ -349,8 +349,11 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
     && !contentLoading
     && !pdfExporting,
   );
-  const provider = dialog
-    ? availableProviders.find((item) => item.id === dialog.providerId) ?? null
+  const selectedModel = dialog
+    ? availableModels.find((item) => item.model.id === dialog.modelRef) ?? null
+    : null;
+  const inputTokenBudget = selectedModel
+    ? selectedModel.model.inputTokenBudget ?? DEFAULT_INPUT_TOKEN_BUDGET
     : null;
   const generationDraft = useMemo<AiGenerationDraftRequest | null>(() => dialog ? ({
     recordingId: props.recording.id,
@@ -361,15 +364,14 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
     meetingContext: dialog.meetingContext,
     documentRequirements: dialog.documentRequirements,
     runRequest: dialog.runRequest,
-    providerId: dialog.providerId,
-    modelId: dialog.modelId,
+    modelRef: dialog.modelRef,
   }) : null, [dialog, props.recording.id]);
   const requestBodyJson = useMemo(
     () => requestPreview ? JSON.stringify(requestPreview.requestBody, null, 2) : "",
     [requestPreview],
   );
   const tokenEstimateOver = Boolean(
-    (provider && estimatedTokens !== null && estimatedTokens > provider.inputTokenBudget)
+    (inputTokenBudget !== null && estimatedTokens !== null && estimatedTokens > inputTokenBudget)
     || estimateError,
   );
   const tokenEstimateLabel = estimating
@@ -378,7 +380,7 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
       ? estimateError
       : estimatedTokens === null
         ? "等待估算输入 tokens"
-        : `预计输入约 ${estimatedTokens.toLocaleString()} tokens${provider ? ` / 上限 ${provider.inputTokenBudget.toLocaleString()}` : ""}`;
+        : `预计输入约 ${estimatedTokens.toLocaleString()} tokens${inputTokenBudget !== null ? ` / 上限 ${inputTokenBudget.toLocaleString()}` : ""}`;
 
   useEffect(() => {
     if (
@@ -423,14 +425,13 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
     if (!workspace) return;
     if (mode === "regenerate" && !selectedDocument) return;
     setDialogTab("settings");
-    const defaultProvider = availableProviders.find((item) => item.id === props.activeProviderId)
-      ?? availableProviders[0]
+    const defaultModel = availableModels.find((item) => item.model.id === props.activeModelId)
+      ?? availableModels[0]
       ?? null;
     const base = {
       meetingContext: workspace.profile.meetingContext,
       runRequest: "",
-      providerId: defaultProvider?.id ?? "",
-      modelId: defaultProvider?.modelId ?? "",
+      modelRef: defaultModel?.model.id ?? "",
     };
     if (mode === "regenerate" && selectedDocument) {
       setDialog({
@@ -512,7 +513,7 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
       !dialog
       || !generationDraft
       || estimatedTokens === null
-      || !dialog.providerId
+      || !dialog.modelRef
       || !dialog.templateId
     ) return;
     setSubmitting(true);
@@ -625,8 +626,8 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
           documentId: selectedDocumentId, versionId: selectedVersionId,
           canGenerate: canGenerateDocument, canCreateVersion,
           canRead: canReadVersion, canExport: canExportPdf, exporting: pdfExporting,
-          generationHint: !availableProviders.length
-            ? "请先配置可用的 LLM Provider"
+          generationHint: !availableModels.length
+            ? "请先在设置中选择可用的文本模型"
             : eligibleGenerationTemplates.length
               ? "新建 AI 文档"
               : "没有适用于当前转写的场景模板",
@@ -644,7 +645,7 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
           reveal: () => { if (selectedVersion) void api.revealAiDocumentVersion(selectedVersion.id).catch((error) => props.onMessage("error", String(error))); },
         }}
       />
-      {!availableProviders.length && <div className="ai-inline-warning"><AlertCircle size={15} />请先在设置中添加可用的 LLM Provider；OpenAI 官方服务需要 API Key。</div>}
+      {!availableModels.length && <div className="ai-inline-warning"><AlertCircle size={15} />请先在“模型供应商”中添加可用的文本模型；阿里云百炼和 OpenAI 官方服务需要 API Key。</div>}
       <section className="ai-document-preview">
         {!selectedDocument ? (
           <div className="ai-documents-empty">
@@ -692,7 +693,7 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
                 {selectedVersion ? (
                   <>
                     <dl className="ai-generation-summary">
-                      <div><dt>Provider</dt><dd>{selectedVersion.providerName}</dd></div>
+                      <div><dt>供应商</dt><dd>{selectedVersion.providerName}</dd></div>
                       <div><dt>API 类型</dt><dd>{selectedVersion.providerKind === "openAi" ? "Responses API" : "Chat Completions"}</dd></div>
                       <div><dt>模型</dt><dd>{selectedVersion.modelId}</dd></div>
                       <div><dt>状态</dt><dd>{statusLabels[selectedVersion.status]}</dd></div>
@@ -744,7 +745,7 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
                           <small>
                             {generationDetailTab === "request"
                               ? "实际发送给模型的请求体，不包含 API Key 或 Authorization。"
-                              : "Provider 返回并由 Nota 解析的原始 JSON。"}
+                              : "供应商返回并由 Nota 解析的原始 JSON。"}
                           </small>
                         </div>
                         <button
@@ -870,13 +871,12 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
                   <span>本次附加要求</span>
                   <textarea rows={3} value={dialog.runRequest} placeholder="仅对本次生成生效，可留空" onChange={(event) => setDialog({ ...dialog, runRequest: event.target.value })} />
                 </label>
-                <div className="ai-provider-row">
-                  <label><span>Provider</span><select value={dialog.providerId} onChange={(event) => {
-                    const next = availableProviders.find((item) => item.id === event.target.value);
-                    setDialog({ ...dialog, providerId: event.target.value, modelId: next?.modelId ?? "" });
-                  }}>{availableProviders.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-                  <label><span>模型</span><input value={dialog.modelId} onChange={(event) => setDialog({ ...dialog, modelId: event.target.value })} /></label>
-                </div>
+                <label>
+                  <span>模型</span>
+                  <select value={dialog.modelRef} onChange={(event) => setDialog({ ...dialog, modelRef: event.target.value })}>
+                    <ModelOptions providers={props.providers} modelType="text" readyOnly />
+                  </select>
+                </label>
                 <div className={`ai-token-estimate ${tokenEstimateOver ? "over" : ""}`}>
                   {tokenEstimateLabel}
                 </div>
@@ -892,7 +892,7 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
                   <div>
                     <strong>Request Body</strong>
                     <small>
-                      {(requestPreview?.providerKind ?? provider?.kind) === "openAi"
+                      {(requestPreview?.providerKind ?? selectedModel?.provider.kind) === "openAi"
                         ? "Responses API"
                         : "Chat Completions"}
                     </small>
@@ -917,7 +917,7 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
                 )}
                 <div className={`ai-token-estimate ai-request-token-estimate ${tokenEstimateOver ? "over" : ""}`}>
                   <span>{tokenEstimateLabel}</span>
-                  {!estimateError && <small>由 tokenx 本地估算，实际用量以 Provider 返回结果为准。</small>}
+                  {!estimateError && <small>由 tokenx 本地估算，实际用量以供应商返回结果为准。</small>}
                 </div>
               </div>
             )}
@@ -930,11 +930,11 @@ export function AiDocumentsPanel(props: AiDocumentsPanelProps) {
                   || estimating
                   || Boolean(estimateError)
                   || !dialog.title.trim()
-                  || !dialog.providerId
+                  || !dialog.modelRef
                   || Boolean(
-                    provider
+                    inputTokenBudget !== null
                     && estimatedTokens !== null
-                    && estimatedTokens > provider.inputTokenBudget,
+                    && estimatedTokens > inputTokenBudget,
                   )
                   || Boolean(
                     workspace.templates.some(
