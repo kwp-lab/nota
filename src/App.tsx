@@ -19,7 +19,7 @@ import {
   Volume2,
 } from "lucide-react";
 import { api, type UnlistenFn } from "./api";
-import { findModel } from "./modelProviders";
+import { findModel, providerReady } from "./modelProviders";
 import {
   captureTargetExecutableName,
   isCaptureTargetHidden,
@@ -59,6 +59,8 @@ import type {
   ParticipantProfile,
   RecordingItem,
   RecordingSnapshot,
+  RecordingTitleEvent,
+  TitleChange,
   TranscriptDocument,
   TranscriptionOptions,
   TranscriptionVersionSummary,
@@ -93,6 +95,9 @@ const defaultSettings: AppSettings = {
   aiDocumentModelId: null,
   hiddenCaptureExecutables: [],
 };
+
+/** Matches `--motion-duration-highlight`. */
+const TITLE_HIGHLIGHT_MS = 1_200;
 
 const formatElapsed = (milliseconds: number) => {
   const seconds = Math.floor(milliseconds / 1000);
@@ -169,6 +174,11 @@ export default function App() {
   const settingsLoadedRef = useRef(false);
   const refreshTargetsPromiseRef = useRef<Promise<CaptureTarget[]> | null>(null);
   const requestStartRef = useRef<(mode?: StartRequestMode) => void>(() => undefined);
+  const titleEventRef = useRef<(event: RecordingTitleEvent) => void>(() => undefined);
+  const [generatingTitleIds, setGeneratingTitleIds] = useState<string[]>([]);
+  /** Recording id to a nonce; a new nonce restarts the title highlight. */
+  const [highlightedTitles, setHighlightedTitles] = useState<Record<string, number>>({});
+  const highlightNonceRef = useRef(0);
   const lastCompletedSessionRef = useRef<string | null>(null);
   const lastHandledImportRef = useRef<string | null>(null);
   const selectedRecordingIdRef = useRef<string | null>(null);
@@ -404,6 +414,8 @@ export default function App() {
     let unlistenExit: UnlistenFn | undefined;
     let unlistenAsr: UnlistenFn | undefined;
     let unlistenImport: UnlistenFn | undefined;
+    let unlistenTitle: UnlistenFn | undefined;
+    let unlistenTitleProgress: UnlistenFn | undefined;
     void Promise.all([
       api.listCaptureTargets(),
       refreshDevices(),
@@ -447,6 +459,17 @@ export default function App() {
           }
         });
         unlistenImport = await api.onAudioImportStatus(applyAudioImportSnapshot);
+        unlistenTitle = await api.onRecordingTitle((event) => titleEventRef.current(event));
+        unlistenTitleProgress = await api.onRecordingTitleProgress((event) => {
+          setGeneratingTitleIds((current) => {
+            const others = current.filter((id) => id !== event.recordingId);
+            return event.generating ? [...others, event.recordingId] : others;
+          });
+        });
+        const alreadyGenerating = await api.listGeneratingTitles?.().catch(() => []) ?? [];
+        if (mounted && alreadyGenerating.length) {
+          setGeneratingTitleIds((current) => [...new Set([...current, ...alreadyGenerating])]);
+        }
         unlistenAsr = await api.onAsrStatus((event) => {
           setRecordings((currentItems) =>
             currentItems.map((item) =>
@@ -475,6 +498,8 @@ export default function App() {
       unlistenExit?.();
       unlistenAsr?.();
       unlistenImport?.();
+      unlistenTitle?.();
+      unlistenTitleProgress?.();
     };
   }, [
     applyCaptureTargets,
@@ -682,6 +707,57 @@ export default function App() {
       showError(error);
     }
   };
+  const titleModel = findModel(modelProviders, settings.recordingTitleModelId);
+  const titleModelReady = Boolean(titleModel && providerReady(titleModel.provider));
+
+  const highlightTitle = (id: string) => {
+    highlightNonceRef.current += 1;
+    const nonce = highlightNonceRef.current;
+    setHighlightedTitles((current) => ({ ...current, [id]: nonce }));
+    window.setTimeout(() => {
+      setHighlightedTitles((current) => {
+        if (current[id] !== nonce) return current;
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    }, TITLE_HIGHLIGHT_MS);
+  };
+
+  const showTitleChange = (change: TitleChange) => {
+    const id = change.recording.id;
+    void refreshLibrary().then(() => highlightTitle(id));
+    showToast("success", `已将录音重命名为「${change.recording.title}」`, {
+      action: {
+        label: "撤销",
+        onClick: () => {
+          void api
+            .restoreRecordingTitle(id, change.previousTitle, change.previousSource)
+            .then(() => refreshLibrary())
+            .then(() => highlightTitle(id))
+            .catch(showError);
+        },
+      },
+    });
+  };
+
+  titleEventRef.current = (event) => {
+    if (event.change) {
+      showTitleChange(event.change);
+    } else if (event.error) {
+      showToast("warning", `录音已转写，但自动生成标题失败：${event.error}`, { durationMs: 8_000 });
+    }
+  };
+
+  // The waiting state follows `recording://title-progress`, which Rust sends
+  // for manual and automatic requests alike.
+  const generateTitle = (id: string) => {
+    void api
+      .generateRecordingTitle(id)
+      .then(showTitleChange)
+      .catch(showError);
+  };
+
   requestStartRef.current = (mode = "current") => {
     void requestStart(mode === "current" ? captureMode : mode);
   };
@@ -1310,6 +1386,10 @@ export default function App() {
           activeProviderName={activeTranscriptionModel?.provider.name ?? null}
           activeModelRef={settings.transcriptionModelId}
           hotwordLists={hotwordLists}
+          titleModelReady={titleModelReady}
+          generatingTitleIds={generatingTitleIds}
+          highlightedTitles={highlightedTitles}
+          onGenerateTitle={generateTitle}
           hasVoiceprintProvider={modelProviders.some(
             (provider) => provider.id === settings.voiceprintProviderId
               && provider.kind === "funAsr",

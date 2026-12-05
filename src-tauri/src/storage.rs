@@ -22,6 +22,8 @@ pub const DASHSCOPE_SINGLE_FILE_MAX_MS: u64 = 2 * 60 * 60 * 1_000;
 
 #[path = "storage/model_providers.rs"]
 mod model_providers;
+#[path = "storage/recording_titles.rs"]
+mod recording_titles;
 
 #[derive(Debug, Clone)]
 pub struct StoredVoiceprintEmbedding {
@@ -530,6 +532,7 @@ impl Storage {
         ensure_hotword_schema(&connection)?;
         ensure_transcription_segment_columns(&connection)?;
         ensure_recording_meeting_end_column(&connection)?;
+        recording_titles::ensure_recording_title_source_column(&connection)?;
         model_providers::migrate_legacy_providers(&connection, &paths.database)?;
         migrate_legacy_recording_paths(&connection, &paths)?;
         Ok(Self {
@@ -594,6 +597,13 @@ impl Storage {
         let ai_document_model_id = self
             .setting_value(&connection, "ai_document_model_id")?
             .filter(|value| !value.trim().is_empty());
+        let recording_title_model_id = self
+            .setting_value(&connection, "recording_title_model_id")?
+            .filter(|value| !value.trim().is_empty());
+        let auto_title = self
+            .setting_value(&connection, "auto_title")?
+            .map(|value| value == "true")
+            .unwrap_or(false);
         let hidden_capture_executables = self
             .setting_value(&connection, "hidden_capture_executables")?
             .map(|value| serde_json::from_str::<Vec<String>>(&value))
@@ -613,6 +623,8 @@ impl Storage {
             auto_transcribe,
             auto_transcribe_hotword_list_id,
             ai_document_model_id,
+            recording_title_model_id,
+            auto_title,
             hidden_capture_executables: normalize_hidden_capture_executables(
                 &hidden_capture_executables,
             )?,
@@ -680,6 +692,14 @@ impl Storage {
                 "ai_document_model_id",
                 settings.ai_document_model_id.clone().unwrap_or_default(),
             ),
+            (
+                "recording_title_model_id",
+                settings
+                    .recording_title_model_id
+                    .clone()
+                    .unwrap_or_default(),
+            ),
+            ("auto_title", settings.auto_title.to_string()),
         ];
         let mut connection = self.connection.lock();
         let transaction = connection.transaction()?;
@@ -830,8 +850,8 @@ impl Storage {
     pub fn insert_recording(&self, item: &RecordingItem) -> Result<()> {
         self.connection.lock().execute(
             "INSERT INTO recordings
-             (id, title, path, created_at, duration_ms, size_bytes, recovered)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             (id, title, path, created_at, duration_ms, size_bytes, recovered, title_source)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                title = excluded.title,
                path = excluded.path,
@@ -846,7 +866,8 @@ impl Storage {
                 item.created_at,
                 item.duration_ms.min(i64::MAX as u64) as i64,
                 item.size_bytes.min(i64::MAX as u64) as i64,
-                item.recovered as i32
+                item.recovered as i32,
+                recording_titles::initial_title_source(item).as_str()
             ],
         )?;
         Ok(())
@@ -1042,23 +1063,6 @@ impl Storage {
                 recording_from_row,
             )
             .context("找不到该录音")
-    }
-
-    pub fn rename_recording(&self, id: &str, title: &str) -> Result<RecordingItem> {
-        let title = sanitize_title(title)?;
-        let item = self.find_recording(id)?;
-        let old_path = PathBuf::from(&item.path);
-        let extension = old_path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("ogg");
-        let new_path = old_path.with_file_name(format!("{title}.{extension}"));
-        std::fs::rename(&old_path, &new_path)?;
-        self.connection.lock().execute(
-            "UPDATE recordings SET title = ?1, path = ?2 WHERE id = ?3",
-            params![title, new_path.to_string_lossy(), id],
-        )?;
-        self.find_recording(id)
     }
 
     /// Sets or clears where the meeting ended inside a recording. Setting the
@@ -3624,7 +3628,7 @@ mod tests {
     use super::*;
     use crate::models::{
         AsrApiKeyUpdate, FeatureModel, ModelProviderKind, ModelProviderProbe, ModelType,
-        ProviderModelProbeRequest, SaveModelProviderRequest, SaveProviderModelRequest,
+        ProviderModelProbeRequest, SaveModelProviderRequest, SaveProviderModelRequest, TitleSource,
     };
 
     fn test_storage() -> (PathBuf, Storage) {
@@ -6622,5 +6626,273 @@ mod tests {
             .optional()
             .unwrap()
             .is_some()
+    }
+
+    fn insert_titled_recording(
+        storage: &Storage,
+        id: &str,
+        title: &str,
+        origin: RecordingOrigin,
+    ) -> PathBuf {
+        let path = storage
+            .paths()
+            .default_recordings
+            .join(format!("{title}.ogg"));
+        std::fs::write(&path, id.as_bytes()).unwrap();
+        storage
+            .insert_recording(&RecordingItem {
+                id: id.into(),
+                title: title.into(),
+                path: path.to_string_lossy().into_owned(),
+                created_at: "2026-12-04T00:00:00Z".into(),
+                duration_ms: 10_000,
+                size_bytes: 2,
+                recovered: false,
+                origin,
+                source_file_name: None,
+                source_format: None,
+                imported_at: None,
+                transcription: None,
+            })
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn new_recordings_start_with_a_source_from_their_name_and_origin() {
+        let (root, storage) = test_storage();
+        insert_titled_recording(
+            &storage,
+            "captured",
+            "2026-12-04_09-30_会议录音",
+            RecordingOrigin::Captured,
+        );
+        insert_titled_recording(
+            &storage,
+            "imported",
+            "2026-12-04_09-31_会议录音",
+            RecordingOrigin::Imported,
+        );
+        insert_titled_recording(&storage, "named", "周会", RecordingOrigin::Captured);
+        assert_eq!(
+            storage.recording_title_source("captured").unwrap(),
+            TitleSource::Default
+        );
+        assert_eq!(
+            storage.recording_title_source("imported").unwrap(),
+            TitleSource::User
+        );
+        assert_eq!(
+            storage.recording_title_source("named").unwrap(),
+            TitleSource::User
+        );
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migration_marks_only_default_named_captured_recordings_as_default() {
+        let (root, storage) = test_storage();
+        insert_titled_recording(
+            &storage,
+            "captured",
+            "2026-12-04_09-30_会议录音_2",
+            RecordingOrigin::Captured,
+        );
+        insert_titled_recording(&storage, "renamed", "预算会", RecordingOrigin::Captured);
+        storage
+            .connection
+            .lock()
+            .execute_batch("ALTER TABLE recordings DROP COLUMN title_source;")
+            .unwrap();
+        let paths = storage.paths().clone();
+        drop(storage);
+        let storage = Storage::open(paths).unwrap();
+        assert_eq!(
+            storage.recording_title_source("captured").unwrap(),
+            TitleSource::Default
+        );
+        assert_eq!(
+            storage.recording_title_source("renamed").unwrap(),
+            TitleSource::User
+        );
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manual_rename_never_replaces_another_recording_file() {
+        let (root, storage) = test_storage();
+        let first = insert_titled_recording(
+            &storage,
+            "first",
+            "2026-12-04_09-30_会议录音",
+            RecordingOrigin::Captured,
+        );
+        let second = insert_titled_recording(&storage, "second", "周会", RecordingOrigin::Captured);
+
+        let error = storage.rename_recording("first", "周会").unwrap_err();
+        assert!(error.to_string().contains("已有同名录音"));
+        assert_eq!(std::fs::read(&second).unwrap(), b"second");
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        assert_eq!(
+            storage.find_recording("first").unwrap().path,
+            first.to_string_lossy()
+        );
+
+        let renamed = storage.rename_recording("second", "周会 复盘").unwrap();
+        assert_eq!(renamed.title, "周会 复盘");
+        assert!(!second.exists());
+        assert_eq!(std::fs::read(&renamed.path).unwrap(), b"second");
+        assert_eq!(
+            storage.recording_title_source("second").unwrap(),
+            TitleSource::User
+        );
+        let unchanged = storage.rename_recording("second", "周会 复盘").unwrap();
+        assert_eq!(unchanged.path, renamed.path);
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn case_only_rename_of_the_same_file_is_allowed() {
+        let (root, storage) = test_storage();
+        insert_titled_recording(&storage, "weekly", "weekly sync", RecordingOrigin::Captured);
+        let renamed = storage.rename_recording("weekly", "Weekly Sync").unwrap();
+        assert_eq!(renamed.title, "Weekly Sync");
+        assert!(renamed.path.ends_with("Weekly Sync.ogg"));
+        assert_eq!(std::fs::read(&renamed.path).unwrap(), b"weekly");
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generated_titles_get_a_suffix_respect_sources_and_can_be_undone() {
+        let (root, storage) = test_storage();
+        let original = insert_titled_recording(
+            &storage,
+            "meeting",
+            "2026-12-04_09-30_会议录音",
+            RecordingOrigin::Captured,
+        );
+        let taken =
+            insert_titled_recording(&storage, "other", "预算复盘", RecordingOrigin::Captured);
+
+        let change = storage
+            .apply_generated_title("meeting", "预算复盘", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.recording.title, "预算复盘 (2)");
+        assert_eq!(change.previous_title, "2026-12-04_09-30_会议录音");
+        assert_eq!(change.previous_source, TitleSource::Default);
+        assert_eq!(std::fs::read(&taken).unwrap(), b"other");
+        assert_eq!(
+            storage.recording_title_source("meeting").unwrap(),
+            TitleSource::Ai
+        );
+
+        // Automatic titles never replace an AI or user title.
+        assert!(
+            storage
+                .apply_generated_title("meeting", "另一个标题", true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            storage
+                .apply_generated_title("other", "另一个标题", true)
+                .unwrap()
+                .is_none()
+        );
+        // A manual request may replace any title.
+        let manual = storage
+            .apply_generated_title("other", "预算复盘会", false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(manual.previous_source, TitleSource::User);
+
+        let restored = storage
+            .restore_recording_title("meeting", &change.previous_title, change.previous_source)
+            .unwrap();
+        assert_eq!(restored.path, original.to_string_lossy());
+        assert_eq!(std::fs::read(&original).unwrap(), b"meeting");
+        assert_eq!(
+            storage.recording_title_source("meeting").unwrap(),
+            TitleSource::Default
+        );
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn renaming_waits_until_transcription_finishes() {
+        let (root, storage) = test_storage();
+        insert_titled_recording(
+            &storage,
+            "meeting",
+            "2026-12-04_09-30_会议录音",
+            RecordingOrigin::Captured,
+        );
+        let provider = storage.save_test_speech_provider(AsrApiKeyUpdate::Clear);
+        let generation = storage
+            .begin_transcription("meeting", &provider, None)
+            .unwrap();
+        assert!(storage.recording_is_transcribing("meeting").unwrap());
+        let error = storage.rename_recording("meeting", "周会").unwrap_err();
+        assert!(error.to_string().contains("正在转写"));
+        assert!(
+            storage
+                .apply_generated_title("meeting", "周会", true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            storage
+                .apply_generated_title("meeting", "周会", false)
+                .is_err()
+        );
+        storage
+            .complete_transcription("meeting", generation, "完成", &[], None)
+            .unwrap();
+        assert!(!storage.recording_is_transcribing("meeting").unwrap());
+        assert_eq!(
+            storage.rename_recording("meeting", "周会").unwrap().title,
+            "周会"
+        );
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_title_model_is_a_protected_feature_model() {
+        let (root, storage) = test_storage();
+        let provider = storage.save_test_text_provider(AsrApiKeyUpdate::Replace {
+            value: "secret".into(),
+        });
+        let model_id = storage.list_model_providers().unwrap()[0].models[0]
+            .id
+            .clone();
+        let mut settings = storage
+            .set_feature_model(FeatureModel::RecordingTitle, Some(&model_id))
+            .unwrap();
+        assert_eq!(
+            settings.recording_title_model_id.as_deref(),
+            Some(model_id.as_str())
+        );
+        settings.auto_title = true;
+        storage.save_settings(&settings).unwrap();
+        assert!(storage.settings().unwrap().auto_title);
+
+        let error = storage.delete_provider_model(&model_id).unwrap_err();
+        assert!(error.to_string().contains("录音标题"));
+        assert!(storage.delete_model_provider(&provider.id).is_err());
+
+        let cleared = storage
+            .set_feature_model(FeatureModel::RecordingTitle, None)
+            .unwrap();
+        assert!(!cleared.auto_title);
+        storage.delete_provider_model(&model_id).unwrap();
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

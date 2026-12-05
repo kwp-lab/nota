@@ -1,7 +1,7 @@
 # Architecture Decision Records
 
 - Status: Accepted
-- Last updated: 2026-12-03
+- Last updated: 2026-12-04
 - Owners: Nota maintainers
 
 ADRs record consequential technical choices that future maintainers should not
@@ -32,6 +32,7 @@ rejected alternatives, and consequences.
 | [0018](0018-segment-long-dashscope-recordings.md) | Accepted | Split DashScope recordings longer than two hours into sequential segments with independent speaker labels |
 | [0019](0019-recording-meeting-end-point.md) | Accepted | Apply a recording-level meeting end point when reading transcripts |
 | [0020](0020-unified-model-providers.md) | Accepted | Manage speech and text models under shared model providers |
+| [0021](0021-ai-recording-titles.md) | Accepted | Generate recording titles with a user-selected text model and never overwrite files on rename |
 
 ## Lifecycle
 

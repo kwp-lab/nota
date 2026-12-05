@@ -6,6 +6,7 @@ use crate::models::{
     TranscriptionProgressUnit, TranscriptionProtocol, TranscriptionStatus, TranscriptionSummary,
 };
 use crate::storage::Storage;
+use crate::titles::TitleManager;
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use ogg::PacketReader;
@@ -113,14 +114,14 @@ pub struct AsrManager {
 }
 
 impl AsrManager {
-    pub fn new(storage: Arc<Storage>) -> Self {
+    pub fn new(storage: Arc<Storage>, titles: Arc<TitleManager>) -> Self {
         let (sender, receiver) = unbounded();
         let cancellations = Arc::new(Mutex::new(HashMap::new()));
         let worker_storage = Arc::clone(&storage);
         let worker_cancellations = Arc::clone(&cancellations);
         std::thread::Builder::new()
             .name("nota-asr-worker".into())
-            .spawn(move || worker_loop(receiver, worker_storage, worker_cancellations))
+            .spawn(move || worker_loop(receiver, worker_storage, worker_cancellations, titles))
             .expect("无法启动 Nota 转写工作线程");
         Self {
             storage,
@@ -357,6 +358,7 @@ fn worker_loop(
     receiver: Receiver<TranscriptionJob>,
     storage: Arc<Storage>,
     cancellations: Arc<Mutex<HashMap<String, Arc<Cancellation>>>>,
+    titles: Arc<TitleManager>,
 ) {
     while let Ok(job) = receiver.recv() {
         let started_at = Instant::now();
@@ -441,6 +443,7 @@ fn worker_loop(
                 ],
             );
         } else {
+            titles.after_transcription(&job.app, &job.recording_id);
             logging::info(
                 "asr",
                 "job_completed",

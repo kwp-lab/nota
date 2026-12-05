@@ -105,7 +105,7 @@ Settings keys:
 | `transcription_model_id` | `provider_models.id`, speech | `active_asr_provider_id` |
 | `ai_document_model_id` | `provider_models.id`, text | `active_llm_provider_id` |
 | `voiceprint_provider_id` | `model_providers.id`, `fun_asr` | unchanged key; now points at the new table |
-| `recording_title_model_id` | `provider_models.id`, text | new; added by the recording-title change |
+| `recording_title_model_id` | `provider_models.id`, text | new; see [`recording-titles.md`](recording-titles.md) |
 
 Invariants:
 
@@ -251,8 +251,9 @@ and the selected provider's detail on the right.
   after creation. Models can be added once the provider is saved; saving a
   provider without models opens the add-model form.
 - **Models.** Below the provider fields, a list of its models. Each row shows
-  the model ID, a 语音 or 文本 badge, which feature uses it ("默认转写模型" or
-  "默认文档模型"), and labeled 测试, 编辑, and 删除 buttons. A model test uses
+  the model ID, a 语音 or 文本 badge, one badge per feature that uses it
+  ("默认转写模型", "默认文档模型", "标题模型"), and labeled 测试, 编辑, and 删除
+  buttons. A model test uses
   the provider form's current values, so an unsaved endpoint or key can be
   tried before saving. Rust's deletion messages appear under the list.
 - **Adding a model.** The model type control offers only the types the

@@ -392,11 +392,11 @@ export function ModelProviderManager(props: {
     }
   };
 
-  const featureLabel = (model: ProviderModel) => {
-    if (model.id === settings.transcriptionModelId) return "默认转写模型";
-    if (model.id === settings.aiDocumentModelId) return "默认文档模型";
-    return null;
-  };
+  const featureLabels = (model: ProviderModel) => [
+    model.id === settings.transcriptionModelId ? "默认转写模型" : null,
+    model.id === settings.aiDocumentModelId ? "默认文档模型" : null,
+    model.id === settings.recordingTitleModelId ? "标题模型" : null,
+  ].filter((label): label is string => label !== null);
 
   const list = (
     <>
@@ -671,13 +671,15 @@ export function ModelProviderManager(props: {
             ) : (
               <ul className="provider-model-list">
                 {savedProvider.models.map((model) => {
-                  const usedBy = featureLabel(model);
+                  const usedBy = featureLabels(model);
                   return (
                     <li key={model.id} className="provider-model-row">
                       <div>
                         <strong>{model.modelId}</strong>
                         <span className="provider-model-badge">{modelTypeLabel(model.modelType)}</span>
-                        {usedBy && <span className="provider-model-badge in-use">{usedBy}</span>}
+                        {usedBy.map((label) => (
+                          <span key={label} className="provider-model-badge in-use">{label}</span>
+                        ))}
                       </div>
                       <div>
                         <button

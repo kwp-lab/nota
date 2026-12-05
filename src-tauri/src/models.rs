@@ -209,6 +209,60 @@ impl RecordingOrigin {
     }
 }
 
+/// Where a recording's current title came from. Only `Default` titles may be
+/// replaced by an automatic AI title.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TitleSource {
+    Default,
+    Ai,
+    User,
+}
+
+impl TitleSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Ai => "ai",
+            Self::User => "user",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Self {
+        match value {
+            "default" => Self::Default,
+            "ai" => Self::Ai,
+            _ => Self::User,
+        }
+    }
+}
+
+/// A title change that can be undone by restoring the previous values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TitleChange {
+    pub recording: RecordingItem,
+    pub previous_title: String,
+    pub previous_source: TitleSource,
+}
+
+/// Sent as `recording://title-progress` when a title request starts or ends.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TitleProgressEvent {
+    pub recording_id: String,
+    pub generating: bool,
+}
+
+/// Result of an automatic title request, sent as `recording://title`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingTitleEvent {
+    pub recording_id: String,
+    pub change: Option<TitleChange>,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioImportBatchStatus {
@@ -301,6 +355,11 @@ pub struct AppSettings {
     /// Text model (`provider_models.id`) used for AI documents.
     #[serde(default)]
     pub ai_document_model_id: Option<String>,
+    /// Text model (`provider_models.id`) used for recording titles.
+    #[serde(default)]
+    pub recording_title_model_id: Option<String>,
+    #[serde(default)]
+    pub auto_title: bool,
     #[serde(default)]
     pub hidden_capture_executables: Vec<String>,
 }
@@ -781,22 +840,25 @@ pub struct ModelConnectionTest {
 pub enum FeatureModel {
     Transcription,
     AiDocument,
+    RecordingTitle,
 }
 
 impl FeatureModel {
-    pub const ALL: [FeatureModel; 2] = [Self::Transcription, Self::AiDocument];
+    pub const ALL: [FeatureModel; 3] =
+        [Self::Transcription, Self::AiDocument, Self::RecordingTitle];
 
     pub fn setting_key(self) -> &'static str {
         match self {
             Self::Transcription => "transcription_model_id",
             Self::AiDocument => "ai_document_model_id",
+            Self::RecordingTitle => "recording_title_model_id",
         }
     }
 
     pub fn model_type(self) -> ModelType {
         match self {
             Self::Transcription => ModelType::Speech,
-            Self::AiDocument => ModelType::Text,
+            Self::AiDocument | Self::RecordingTitle => ModelType::Text,
         }
     }
 
@@ -804,6 +866,7 @@ impl FeatureModel {
         match self {
             Self::Transcription => "语音转写",
             Self::AiDocument => "AI 文档",
+            Self::RecordingTitle => "录音标题",
         }
     }
 }
