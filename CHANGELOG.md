@@ -9,6 +9,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Added AI recording titles. Choose a fast text model under 语音转写 → 录音标题
+  and turn on "转写完成后自动生成标题" to rename recordings that still have
+  their default name after transcription, or use "AI 生成标题" on any
+  transcribed recording. A short transcript excerpt without speaker labels is
+  sent to the model's provider, and every generated title can be undone from
+  its notification. Imported and manually renamed recordings are never
+  renamed automatically. While a title is being generated, a spinner appears
+  next to the recording's title in the list and the detail header, and the
+  new title is briefly highlighted when it arrives.
+
 - Added a meeting end point for recordings that kept running after the
   meeting. Choose "End meeting here" on a transcript sentence to hide every
   later sentence from the transcript view, copy and export, speaker
@@ -63,6 +73,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Renaming a recording to the name of another recording no longer replaces
+  that recording's audio file; Nota now reports that the name is taken.
+  Renaming is also refused while the recording is being transcribed, so a
+  resumed job can still find its audio.
 - Made quiet speech visible in recording meters and the floating waveform
   through a shared logarithmic display range, and retained short audio
   activity between display updates without changing recorded audio.

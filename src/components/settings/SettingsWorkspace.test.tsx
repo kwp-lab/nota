@@ -186,7 +186,9 @@ beforeEach(() => {
   mocks.setFeatureModel.mockImplementation(async (feature: string, modelRef: string | null) => (
     feature === "transcription"
       ? { ...settings, transcriptionModelId: modelRef, autoTranscribe: modelRef ? settings.autoTranscribe : false }
-      : { ...settings, aiDocumentModelId: modelRef }
+      : feature === "aiDocument"
+        ? { ...settings, aiDocumentModelId: modelRef }
+        : { ...settings, recordingTitleModelId: modelRef, autoTitle: modelRef ? settings.autoTitle : false }
   ));
   mocks.getSettings.mockResolvedValue(settings);
   mocks.listModelProviders.mockResolvedValue([lanProvider, openAiProvider]);
@@ -322,6 +324,22 @@ describe("SettingsWorkspace navigation and preferences", () => {
     const documentModel = screen.getByRole("combobox", { name: "默认文档模型" });
     expect(Array.from((documentModel as HTMLSelectElement).options, (option) => option.textContent))
       .toEqual(["未选择", "OpenAI / gpt-5-mini"]);
+  });
+
+  it("selects a title model and keeps automatic titles off until one is chosen", async () => {
+    render(<Harness initialRoute="transcription" />);
+    const autoTitle = screen.getByRole("checkbox", { name: "转写完成后自动生成标题" });
+    expect(autoTitle).toBeDisabled();
+    const titleModel = screen.getByRole("combobox", { name: "标题模型" });
+    expect(Array.from((titleModel as HTMLSelectElement).options, (option) => option.textContent))
+      .toEqual(["未选择", "OpenAI / gpt-5-mini"]);
+    fireEvent.change(titleModel, { target: { value: "openai-model" } });
+    await waitFor(() => expect(mocks.setFeatureModel).toHaveBeenCalledWith("recordingTitle", "openai-model"));
+    await waitFor(() => expect(autoTitle).toBeEnabled());
+    fireEvent.click(autoTitle);
+    await waitFor(() => expect(mocks.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ autoTitle: true, recordingTitleModelId: "openai-model" }),
+    ));
   });
 
   it("disables text models whose provider is missing a required key", () => {

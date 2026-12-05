@@ -389,6 +389,21 @@ and voiceprints, and the legacy migration: id preservation, default mapping,
 `ai_document_versions` foreign-key retargeting, the backup file, an id
 collision between legacy tables, and rollback that keeps the legacy tables.
 
+Recording-title coverage includes default-name recognition, initial and
+migrated title sources, excerpt budgets, ordering, truncation, and plain-text
+fallback, reply normalization, no-overwrite manual rename with a case-only
+exception, numeric suffixes for generated titles, skipped automatic titles
+for `ai` and `user` sources and during transcription, undo, the protected
+title model, the menu action's disabled reasons and progress label, the
+settings section, and the automatic-title toast with undo and failure text.
+The in-flight guard reports one start and one end per request and refuses a
+second request for the same recording. The UI follows progress events and
+the initial `list_generating_titles` result, shows the list and detail
+indicators, disables 重命名 while generating, and clears the title highlight
+after its duration.
+Manual acceptance covers a real title model, a locked file, and an imported
+recording that keeps its name.
+
 ## Diagnostic Logging Regression Matrix
 
 Automated coverage for local diagnostics must include:

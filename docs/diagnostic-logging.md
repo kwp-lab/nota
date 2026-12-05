@@ -66,6 +66,9 @@ The following state transitions are expected:
 - LLM queueing, dispatch, Provider kind, model ID, estimated input tokens,
   HTTP status, actual usage, cancellation, file commit, failure, and elapsed
   time;
+- recording-title outcomes under `titles` (`title_applied`,
+  `title_skipped`, `title_failed`) with the mode, provider id, model ID, and
+  elapsed time, but never the excerpt, reply, or titles;
 - settings and Provider mutations plus requests to open the log directory.
 
 The floating recording window logs failures under `recording_overlay` using

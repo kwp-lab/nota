@@ -116,8 +116,15 @@ control geometry, but surrounding spacing must use tokens.
   playback controls.
 - Use the four elevation tokens. Do not encode arbitrary shadow colors in
   component CSS.
-- Motion should explain state change. Use the fast or normal duration token,
-  and honor `prefers-reduced-motion`.
+- Motion should explain state change. Use the fast or normal duration token
+  for transitions, and honor `prefers-reduced-motion`.
+- `--motion-duration-highlight` (1,200 ms) is reserved for a one-time fade
+  that marks content Nota changed while the user may have been looking
+  elsewhere, such as a generated recording title. It is never used for hover,
+  focus, or ordinary transitions.
+- Pending work on one item uses Lucide `LoaderCircle` with the shared
+  `spinning` animation next to that item, not a full overlay. Reduced motion
+  stops the rotation.
 
 ## Controls and Iconography
 
@@ -260,6 +267,8 @@ are removed so the settings hierarchy owns the available height.
   making the API root editable. Concise helper text is programmatically
   associated with that URL field and explains the required HTTPS `/api/v1`
   form.
+- A recording-action menu item that cannot run stays visible and disabled,
+  with its reason as a muted caption line under the label.
 - Feature pages and the AI generation dialog select a model from one native
   select with an option group per provider and labels in the form
   "供应商 / 模型 ID". Models of a provider missing a required key are disabled
@@ -279,6 +288,19 @@ Settings uses existing semantic surface, border, status, spacing, and focus
 roles. The workspace geometry does not introduce a new visual token role.
 
 ### Recording Detail Workspace
+
+Recording titles show title generation in place:
+
+- While a title is being generated, the list row's title line ends with a
+  14 px spinning `LoaderCircle`, and the detail heading adds a 16 px one
+  followed by a muted caption "正在生成标题…". The title truncates before the
+  indicator, so the indicator stays visible and the row height does not
+  change.
+- After a generated title or an undo is applied, the title gets a
+  `--color-surface-brand` background with the small radius and a small inline
+  padding, which fades out over `--motion-duration-highlight`. With reduced
+  motion the background stays for the same time and then disappears without
+  a fade.
 
 Speaker management defaults to a plain **本场显示名称** input with concise scope
 help: the label survives restart but belongs only to this recording and selected

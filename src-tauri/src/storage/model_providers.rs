@@ -642,6 +642,12 @@ impl Storage {
                 settings.transcription_model_id = model_ref;
             }
             FeatureModel::AiDocument => settings.ai_document_model_id = model_ref,
+            FeatureModel::RecordingTitle => {
+                if model_ref.is_none() {
+                    settings.auto_title = false;
+                }
+                settings.recording_title_model_id = model_ref;
+            }
         }
         self.save_settings(&settings)?;
         Ok(settings)

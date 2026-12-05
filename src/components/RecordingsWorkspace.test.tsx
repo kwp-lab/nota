@@ -149,6 +149,11 @@ const renderWorkspace = (
     isCurrent: true,
   }] : [],
   recordingActive = false,
+  titleProps: {
+    titleModelReady?: boolean;
+    generatingTitleIds?: string[];
+    highlightedTitles?: Record<string, number>;
+  } = {},
 ) => {
   const actions = {
     onSelect: vi.fn(),
@@ -175,6 +180,7 @@ const renderWorkspace = (
     onRecover: vi.fn(),
     onDiscardRecovery: vi.fn(),
     onRename: vi.fn(),
+    onGenerateTitle: vi.fn(),
     onPermanentDelete: vi.fn(),
     onAiMessage: vi.fn(),
   };
@@ -195,6 +201,7 @@ const renderWorkspace = (
       aiDocumentModelId={null}
       participants={participants}
       {...actions}
+      {...titleProps}
     />
   );
   const rendered = render(view(items));
@@ -937,6 +944,7 @@ describe("RecordingsWorkspace", () => {
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "打开所在文件夹",
       "重命名",
+      "AI 生成标题请先在设置中选择可用的标题模型",
       "移至回收站",
       "永久删除",
     ]);
@@ -954,6 +962,101 @@ describe("RecordingsWorkspace", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
     expect(actions.onRename).toHaveBeenCalledWith(completed.id, completed.title);
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("offers AI titles only for completed transcripts with a ready title model", () => {
+    const transcribing: RecordingItem = {
+      ...completed,
+      id: "transcribing",
+      title: "进行中的会议",
+      transcription: { ...completed.transcription!, status: "transcribing" },
+    };
+    const versions: TranscriptionVersionSummary[] = [];
+    const actions = renderWorkspace(
+      [completed, failed, transcribing],
+      completed.id,
+      transcript,
+      "funAsr",
+      [],
+      true,
+      versions,
+      false,
+      { titleModelReady: true, generatingTitleIds: [failed.id] },
+    );
+    const openMenu = (title: string) => {
+      const row = within(screen.getByLabelText("录音列表")).getByText(title).closest("article")!;
+      fireEvent(row, new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 160,
+        clientY: 120,
+      }));
+      return screen.getByRole("menu", { name: `${title} 操作` });
+    };
+
+    let menu = openMenu(transcribing.title);
+    let item = within(menu).getByRole("menuitem", { name: /AI 生成标题/ });
+    expect(item).toBeDisabled();
+    expect(item).toHaveTextContent("正在转写，完成后可生成");
+
+    menu = openMenu(failed.title);
+    item = within(menu).getByRole("menuitem", { name: "正在生成标题…" });
+    expect(item).toBeDisabled();
+
+    menu = openMenu(completed.title);
+    item = within(menu).getByRole("menuitem", { name: "AI 生成标题" });
+    expect(item).toBeEnabled();
+    fireEvent.click(item);
+    expect(actions.onGenerateTitle).toHaveBeenCalledWith(completed.id);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("shows the waiting state beside the title being generated", () => {
+    renderWorkspace(
+      [completed, failed],
+      completed.id,
+      transcript,
+      "funAsr",
+      [],
+      true,
+      undefined,
+      false,
+      { titleModelReady: true, generatingTitleIds: [completed.id] },
+    );
+    const list = screen.getByLabelText("录音列表");
+    const generatingRow = within(list).getByRole("button", { name: /产品周会，正在生成标题/ });
+    expect(generatingRow.querySelector(".history-item-title-line .title-generating-icon")).not.toBeNull();
+    const idleRow = within(list).getByText("客户访谈").closest("article")!;
+    expect(idleRow.querySelector(".title-generating-icon")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("正在生成标题…");
+    expect(screen.getByRole("heading", { name: "产品周会" }).parentElement)
+      .toHaveClass("record-detail-title-line");
+
+    fireEvent.click(screen.getByRole("button", { name: "更多录音操作" }));
+    const menu = screen.getByRole("menu", { name: "产品周会 操作" });
+    const rename = within(menu).getByRole("menuitem", { name: /重命名/ });
+    expect(rename).toBeDisabled();
+    expect(rename).toHaveTextContent("正在生成标题，完成后可重命名");
+    expect(within(menu).getByRole("menuitem", { name: "正在生成标题…" })).toBeDisabled();
+  });
+
+  it("highlights a changed title in the list and the detail header", () => {
+    renderWorkspace(
+      [completed, failed],
+      completed.id,
+      transcript,
+      "funAsr",
+      [],
+      true,
+      undefined,
+      false,
+      { highlightedTitles: { [completed.id]: 1 } },
+    );
+    const list = screen.getByLabelText("录音列表");
+    expect(within(list).getByText("产品周会")).toHaveClass("history-item-title", "title-highlight");
+    expect(within(list).getByText("客户访谈")).not.toHaveClass("title-highlight");
+    expect(screen.getByRole("heading", { name: "产品周会" })).toHaveClass("title-highlight");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("uses the same controlled menu in details and closes it before deletion", () => {
