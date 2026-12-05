@@ -30,6 +30,7 @@ import type {
   ProviderModelProbeRequest,
   RecordingItem,
   RecordingSnapshot,
+  RecordingTitleEvent,
   SaveAiTemplateRequest,
   SaveHotwordListRequest,
   SaveHotwordListResult,
@@ -38,6 +39,9 @@ import type {
   SpeakerIdentificationAssignment,
   SpeakerIdentificationSession,
   StartRecordingRequest,
+  TitleChange,
+  TitleProgressEvent,
+  TitleSource,
   TranscriptDocument,
   TranscriptionEvent,
   TranscriptionOptions,
@@ -100,6 +104,11 @@ export const api = {
     invoke<void>("delete_recoverable_recording", { id }),
   renameRecording: (id: string, title: string) =>
     invoke<RecordingItem>("rename_recording", { id, title }),
+  generateRecordingTitle: (recordingId: string) =>
+    invoke<TitleChange>("generate_recording_title", { recordingId }),
+  listGeneratingTitles: () => invoke<string[]>("list_generating_titles"),
+  restoreRecordingTitle: (recordingId: string, title: string, titleSource: TitleSource) =>
+    invoke<RecordingItem>("restore_recording_title", { recordingId, title, titleSource }),
   revealRecording: (id: string) => invoke<void>("reveal_recording", { id }),
   deleteRecording: (
     id: string,
@@ -263,6 +272,14 @@ export const api = {
     ),
   onAiStatus: (handler: (event: AiGenerationEvent) => void) =>
     listen<AiGenerationEvent>("ai://status", (event) =>
+      handler(event.payload),
+    ),
+  onRecordingTitleProgress: (handler: (event: TitleProgressEvent) => void) =>
+    listen<TitleProgressEvent>("recording://title-progress", (event) =>
+      handler(event.payload),
+    ),
+  onRecordingTitle: (handler: (event: RecordingTitleEvent) => void) =>
+    listen<RecordingTitleEvent>("recording://title", (event) =>
       handler(event.payload),
     ),
   onAudioImportStatus: (handler: (snapshot: AudioImportBatchSnapshot) => void) =>

@@ -103,6 +103,12 @@ interface RecordingsWorkspaceProps {
   onRecover: (id: string) => void;
   onDiscardRecovery: (id: string) => void;
   onRename: (id: string, currentTitle: string) => void;
+  /** Whether a ready title model is selected in settings. */
+  titleModelReady?: boolean;
+  generatingTitleIds?: string[];
+  /** Recording id to a nonce; present while the title change highlight shows. */
+  highlightedTitles?: Record<string, number>;
+  onGenerateTitle?: (id: string) => void;
   onPermanentDelete: (id: string) => void;
   onAiMessage: (type: "success" | "error", message: string, options?: ToastOptions) => void;
 }
@@ -677,6 +683,17 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
     });
   };
 
+  /** Why "AI 生成标题" is unavailable for a recording, or null when it can run. */
+  const titleUnavailableReason = (item: RecordingItem) => {
+    if (!props.onGenerateTitle || !props.titleModelReady) return "请先在设置中选择可用的标题模型";
+    const status = item.transcription?.status;
+    if (status === "queued" || status === "preparing" || status === "transcribing") {
+      return "正在转写，完成后可生成";
+    }
+    if (status !== "completed" || !item.transcription?.hasText) return "需要先完成转写";
+    return null;
+  };
+
   const runMenuAction = (action: (item: RecordingItem) => void) => {
     if (!actionMenuItem) return;
     const item = actionMenuItem;
@@ -905,7 +922,21 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
                   }}
                 >
                   <span className="history-item-main">
-                    <span className="history-item-title" title={item.title}>{item.title}</span>
+                    <span className="history-item-title-line">
+                      <span
+                        key={props.highlightedTitles?.[item.id] ?? "idle"}
+                        className={`history-item-title ${props.highlightedTitles?.[item.id] ? "title-highlight" : ""}`}
+                        title={item.title}
+                      >
+                        {item.title}
+                      </span>
+                      {props.generatingTitleIds?.includes(item.id) && (
+                        <>
+                          <LoaderCircle size={14} className="spinning title-generating-icon" aria-hidden="true" />
+                          <span className="visually-hidden">，正在生成标题</span>
+                        </>
+                      )}
+                    </span>
                     <small className="history-item-meta">
                       <span className="history-item-facts">
                         {new Date(item.createdAt).toLocaleDateString("zh-CN", {
@@ -967,7 +998,21 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
                 </button>
               </AppTooltip>
               <div className="record-detail-heading">
-                <h2 title={selected.title}>{selected.title}</h2>
+                <div className="record-detail-title-line">
+                  <h2
+                    key={props.highlightedTitles?.[selected.id] ?? "idle"}
+                    className={props.highlightedTitles?.[selected.id] ? "title-highlight" : undefined}
+                    title={selected.title}
+                  >
+                    {selected.title}
+                  </h2>
+                  {props.generatingTitleIds?.includes(selected.id) && (
+                    <span className="title-generating-status" role="status">
+                      <LoaderCircle size={16} className="spinning title-generating-icon" aria-hidden="true" />
+                      正在生成标题…
+                    </span>
+                  )}
+                </div>
                 <p>
                   {new Date(selected.createdAt).toLocaleString("zh-CN")}
                   {" · "}{formatDuration(selected.durationMs)}{" · "}{formatSize(selected.sizeBytes)}
@@ -1315,12 +1360,35 @@ export function RecordingsWorkspace(props: RecordingsWorkspaceProps) {
               <div className="recording-actions-separator" role="separator" />
             </>
           )}
-          <button
-            role="menuitem"
-            onClick={() => runMenuAction((item) => props.onRename(item.id, item.title))}
-          >
-            重命名
-          </button>
+          {(() => {
+            const generating = props.generatingTitleIds?.includes(actionMenuItem.id) ?? false;
+            return (
+              <button
+                role="menuitem"
+                disabled={generating}
+                aria-describedby={generating ? "recording-rename-action-reason" : undefined}
+                onClick={() => runMenuAction((item) => props.onRename(item.id, item.title))}
+              >
+                <span>重命名</span>
+                {generating && <small id="recording-rename-action-reason">正在生成标题，完成后可重命名</small>}
+              </button>
+            );
+          })()}
+          {(() => {
+            const generating = props.generatingTitleIds?.includes(actionMenuItem.id) ?? false;
+            const reason = generating ? null : titleUnavailableReason(actionMenuItem);
+            return (
+              <button
+                role="menuitem"
+                disabled={generating || reason !== null}
+                aria-describedby={reason ? "recording-title-action-reason" : undefined}
+                onClick={() => runMenuAction((item) => props.onGenerateTitle?.(item.id))}
+              >
+                <span>{generating ? "正在生成标题…" : "AI 生成标题"}</span>
+                {reason && <small id="recording-title-action-reason">{reason}</small>}
+              </button>
+            );
+          })()}
           <button
             role="menuitem"
             onClick={() => runMenuAction((item) => props.onDelete(item.id))}

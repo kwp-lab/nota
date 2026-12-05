@@ -494,6 +494,18 @@ pub fn preview_generation_request(
     })
 }
 
+/// Sends one non-streaming request and returns the model's text. Used for
+/// short tasks such as recording titles.
+pub(crate) fn complete_text(
+    credentials: &LlmProviderCredentials,
+    system_prompt: &str,
+    input: &str,
+) -> Result<String> {
+    validate_runtime_provider(credentials)?;
+    let request_body = generation_request_body(credentials, system_prompt, input);
+    Ok(request_completion(credentials, &request_body)?.text)
+}
+
 fn generation_request_body(
     provider: &LlmProviderCredentials,
     system_prompt: &str,
@@ -1084,7 +1096,8 @@ fn write_new_file_atomically(path: &Path, bytes: &[u8], cancellation: &AtomicBoo
     result.with_context(|| format!("无法保存 AI Markdown 文档 {}", path.display()))
 }
 
-fn move_file_no_replace(source: &Path, target: &Path) -> Result<()> {
+/// Moves a file without replacing an existing target.
+pub(crate) fn move_file_no_replace(source: &Path, target: &Path) -> Result<()> {
     let source = wide_path(source);
     let target = wide_path(target);
     unsafe {
@@ -1094,7 +1107,7 @@ fn move_file_no_replace(source: &Path, target: &Path) -> Result<()> {
             MOVEFILE_WRITE_THROUGH,
         )
     }
-    .context("无法原子提交 AI Markdown 文件")
+    .context("无法移动文件，目标可能已存在或正被使用")
 }
 
 fn wide_path(path: &Path) -> Vec<u16> {

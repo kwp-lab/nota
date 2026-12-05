@@ -115,13 +115,24 @@ export function useSettingsController(model: SettingsModel, actions: SettingsAct
 
   const setFeatureModel = useCallback((feature: FeatureModel, modelRef: string | null) =>
     enqueue(
-      (current) => feature === "transcription"
-        ? {
-          ...current,
-          transcriptionModelId: modelRef,
-          autoTranscribe: modelRef ? current.autoTranscribe : false,
+      (current) => {
+        switch (feature) {
+          case "transcription":
+            return {
+              ...current,
+              transcriptionModelId: modelRef,
+              autoTranscribe: modelRef ? current.autoTranscribe : false,
+            };
+          case "aiDocument":
+            return { ...current, aiDocumentModelId: modelRef };
+          case "recordingTitle":
+            return {
+              ...current,
+              recordingTitleModelId: modelRef,
+              autoTitle: modelRef ? current.autoTitle : false,
+            };
         }
-        : { ...current, aiDocumentModelId: modelRef },
+      },
       () => api.setFeatureModel(feature, modelRef),
     ), [enqueue]);
 

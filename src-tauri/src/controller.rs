@@ -24,6 +24,7 @@ use crate::process_icons::attach_capture_target_icons;
 use crate::recording_overlay::RecordingOverlay;
 use crate::state_machine::{RecordingEvent, transition};
 use crate::storage::Storage;
+use crate::titles::TitleManager;
 use crate::voiceprints::VoiceprintManager;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{Local, Utc};
@@ -86,6 +87,7 @@ struct AppState {
     recorder: Arc<RecordingController>,
     asr: Arc<AsrManager>,
     ai: Arc<AiManager>,
+    titles: Arc<TitleManager>,
     importer: Arc<AudioImportManager>,
     voiceprints: Arc<VoiceprintManager>,
     media_start_gate: Mutex<()>,
@@ -1827,7 +1829,45 @@ fn rename_recording(
     id: String,
     title: String,
 ) -> std::result::Result<RecordingItem, String> {
-    command_result(state.storage.rename_recording(&id, &title))
+    command_result((|| {
+        if state.titles.is_generating(&id) {
+            bail!("正在为该录音生成标题，请稍候再重命名");
+        }
+        state.storage.rename_recording(&id, &title)
+    })())
+}
+
+#[tauri::command]
+async fn generate_recording_title(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    recording_id: String,
+) -> std::result::Result<TitleChange, String> {
+    let titles = Arc::clone(&state.titles);
+    let result =
+        tauri::async_runtime::spawn_blocking(move || titles.generate_manual(&app, &recording_id))
+            .await
+            .map_err(|error| format!("生成标题任务异常结束：{error}"))?;
+    command_result(result)
+}
+
+#[tauri::command]
+fn list_generating_titles(state: State<AppState>) -> Vec<String> {
+    state.titles.generating()
+}
+
+#[tauri::command]
+fn restore_recording_title(
+    state: State<AppState>,
+    recording_id: String,
+    title: String,
+    title_source: TitleSource,
+) -> std::result::Result<RecordingItem, String> {
+    command_result(
+        state
+            .storage
+            .restore_recording_title(&recording_id, &title, title_source),
+    )
 }
 
 #[tauri::command]
@@ -3154,7 +3194,8 @@ pub fn run_app() {
         .interrupt_running_ai_generations()
         .expect("无法恢复上次中断的 AI 文档任务状态");
     let recorder = Arc::new(RecordingController::new(Arc::clone(&storage)));
-    let asr = Arc::new(AsrManager::new(Arc::clone(&storage)));
+    let titles = Arc::new(TitleManager::new(Arc::clone(&storage)));
+    let asr = Arc::new(AsrManager::new(Arc::clone(&storage), Arc::clone(&titles)));
     let ai = Arc::new(AiManager::new(Arc::clone(&storage)));
     let weak_recorder_for_import = Arc::downgrade(&recorder);
     let importer = Arc::new(
@@ -3185,6 +3226,7 @@ pub fn run_app() {
             recorder,
             asr,
             ai,
+            titles,
             importer,
             voiceprints,
             media_start_gate: Mutex::new(()),
@@ -3251,6 +3293,9 @@ pub fn run_app() {
             list_recoverable_recordings,
             recover_recording,
             rename_recording,
+            generate_recording_title,
+            restore_recording_title,
+            list_generating_titles,
             reveal_recording,
             delete_recording,
             delete_recoverable_recording,
@@ -3407,6 +3452,8 @@ mod settings_tests {
             auto_transcribe: false,
             auto_transcribe_hotword_list_id: None,
             ai_document_model_id: None,
+            recording_title_model_id: None,
+            auto_title: false,
             hidden_capture_executables: Vec::new(),
         }
     }

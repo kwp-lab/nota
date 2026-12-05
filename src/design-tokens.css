@@ -156,5 +156,7 @@
 
   --motion-duration-fast: 110ms;
   --motion-duration-normal: 180ms;
+  /* One-time fade marking content Nota changed, such as a generated title. */
+  --motion-duration-highlight: 1200ms;
   --motion-easing-standard: ease-out;
 }

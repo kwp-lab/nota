@@ -76,6 +76,14 @@ speaker management, and new AI document generation. The nullable
 sentences that start at or after it without rewriting stored transcripts, as
 specified in [`meeting-end-point.md`](meeting-end-point.md).
 
+`title_source` records whether the title is the capture default (`default`),
+an AI title (`ai`), or the user's (`user`); only `default` titles are renamed
+automatically. The column is added at startup with default `user`, and
+existing captured rows whose title still matches the capture name become
+`default`. Renaming moves the file without replacing another file and is
+refused while the recording is being transcribed, as specified in
+[`recording-titles.md`](recording-titles.md).
+
 An imported row points to Nota's normalized Ogg copy, never to the external
 source path. Deleting or recycling an imported recording affects only that
 managed copy and its local dependent data. The file originally selected by the

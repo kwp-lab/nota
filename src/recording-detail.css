@@ -13,6 +13,10 @@
 .library-workspace .recording-active-banner { flex: 0 0 auto; margin: var(--space-2) var(--space-4) 0; }
 .library-workspace .record-detail-header { flex: 0 0 auto; align-items: center; margin: 0; padding: var(--space-3) var(--space-5); gap: var(--space-3); }
 .record-detail-heading { flex: 1; min-width: 0; }
+.record-detail-title-line { min-width: 0; display: flex; align-items: center; gap: var(--space-2); }
+.record-detail-title-line h2 { min-width: 0; }
+.title-generating-status { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--space-1); color: var(--color-text-muted); font-size: var(--font-size-caption); line-height: var(--line-height-caption); white-space: nowrap; }
+.title-generating-status .title-generating-icon { color: var(--color-text-brand); }
 .record-list-toggle { flex-shrink: 0; align-self: flex-start; }
 .library-workspace .record-detail-header h2 { margin: 0; }
 .library-workspace .record-detail-header p { margin-top: var(--space-1); }

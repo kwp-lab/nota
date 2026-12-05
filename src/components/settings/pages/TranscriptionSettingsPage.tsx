@@ -1,4 +1,4 @@
-import { Bot, ShieldCheck, Wifi } from "lucide-react";
+import { Bot, Heading, ShieldCheck, Sparkles, Wifi } from "lucide-react";
 import { findModel, modelsOfType } from "../../../modelProviders";
 import { ModelOptions } from "../../ModelOptions";
 import type { SettingsController } from "../hooks/useSettingsController";
@@ -13,6 +13,8 @@ export function TranscriptionSettingsPage(props: {
   const providers = props.model.modelProviders;
   const active = findModel(providers, props.model.settings.transcriptionModelId);
   const speechModels = modelsOfType(providers, "speech");
+  const titleModel = findModel(providers, props.model.settings.recordingTitleModelId);
+  const textModels = modelsOfType(providers, "text");
 
   return (
     <div className="settings-preference-page">
@@ -59,6 +61,43 @@ export function TranscriptionSettingsPage(props: {
           />
         </SettingsCard>
       </SettingsSection>
+      <SettingsSection title="录音标题">
+        <SettingsCard
+          icon={<Heading size={17} />}
+          title="标题模型"
+          description={titleModel
+            ? `${titleModel.provider.name} · ${titleModel.model.modelId}`
+            : textModels.length
+              ? "选择一个响应快的文本模型，用于根据转写生成录音标题"
+              : "尚未添加文本模型"}
+        >
+          <SelectControl
+            aria-label="标题模型"
+            disabled={!textModels.length}
+            value={props.model.settings.recordingTitleModelId ?? ""}
+            onChange={(event) => void props.controller
+              .setFeatureModel("recordingTitle", event.target.value || null)
+              .catch(() => undefined)}
+          >
+            <ModelOptions providers={providers} modelType="text" emptyLabel="未选择" />
+          </SelectControl>
+        </SettingsCard>
+        <SettingsCard
+          icon={<Sparkles size={17} />}
+          title="转写完成后自动生成标题"
+          description="只改仍是默认名称的录音；导入或手动改过名的录音保持不变。"
+        >
+          <input
+            type="checkbox"
+            aria-label="转写完成后自动生成标题"
+            disabled={!titleModel}
+            checked={Boolean(props.model.settings.autoTitle)}
+            onChange={(event) => void props.controller
+              .savePatch({ autoTitle: event.target.checked })
+              .catch(() => undefined)}
+          />
+        </SettingsCard>
+      </SettingsSection>
       <SettingsSection title="模型">
         <SettingsCard
           icon={<Bot size={17} />}
@@ -69,7 +108,7 @@ export function TranscriptionSettingsPage(props: {
       </SettingsSection>
       <div className="settings-privacy-note">
         <ShieldCheck size={17} />
-        <span>只有手动开始转写或开启自动转写后，录音才会发送到所选模型的供应商。</span>
+        <span>只有手动开始转写或开启自动转写后，录音才会发送到所选模型的供应商；生成标题时，会把转写摘录发送到标题模型的供应商。</span>
       </div>
     </div>
   );

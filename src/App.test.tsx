@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import appIconUrl from "../src-tauri/icons/128x128.png";
@@ -7,6 +7,8 @@ import type {
   AudioImportBatchSnapshot,
   RecordingItem,
   RecordingSnapshot,
+  RecordingTitleEvent,
+  TitleProgressEvent,
   TranscriptDocument,
   ModelProvider,
 } from "./types";
@@ -51,6 +53,9 @@ const testState = vi.hoisted(() => ({
   requestStart: null as
     | ((mode?: "process" | "system" | "current") => void)
     | null,
+  titleListener: null as ((event: RecordingTitleEvent) => void) | null,
+  titleProgressListener: null as ((event: TitleProgressEvent) => void) | null,
+  generatingTitles: [] as string[],
   snapshotListener: null as
     | ((snapshot: RecordingSnapshot) => void)
     | null,
@@ -182,6 +187,17 @@ vi.mock("./api", () => ({
     ),
     onLevels: vi.fn(async () => () => undefined),
     onAsrStatus: vi.fn(async () => () => undefined),
+    onRecordingTitle: vi.fn(async (handler: (event: RecordingTitleEvent) => void) => {
+      testState.titleListener = handler;
+      return () => undefined;
+    }),
+    generateRecordingTitle: vi.fn(),
+    onRecordingTitleProgress: vi.fn(async (handler: (event: TitleProgressEvent) => void) => {
+      testState.titleProgressListener = handler;
+      return () => undefined;
+    }),
+    listGeneratingTitles: vi.fn(async () => testState.generatingTitles),
+    restoreRecordingTitle: vi.fn(async () => undefined),
     onAudioImportStatus: vi.fn(
       async (handler: (snapshot: AudioImportBatchSnapshot) => void) => {
         testState.audioImportListener = handler;
@@ -331,6 +347,9 @@ describe("Nota UI states", () => {
     ];
     testState.requestStart = null;
     testState.snapshotListener = null;
+    testState.titleListener = null;
+    testState.titleProgressListener = null;
+    testState.generatingTitles = [];
     testState.audioImport = null;
     testState.audioImportListener = null;
     dialogMocks.open.mockResolvedValue(null);
@@ -406,6 +425,98 @@ describe("Nota UI states", () => {
       null,
     ));
     expect(screen.queryByRole("dialog", { name: /转写/ })).not.toBeInTheDocument();
+  });
+
+  it("follows title progress events and highlights the renamed recording", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      testState.recordings = [{
+        id: "meeting",
+        title: "2026-12-04_09-30_会议录音",
+        path: "C:\\Recordings\\2026-12-04_09-30_会议录音.ogg",
+        createdAt: "2026-12-04T00:00:00Z",
+        durationMs: 60_000,
+        sizeBytes: 10,
+        recovered: false,
+        origin: "captured",
+        sourceFileName: null,
+        sourceFormat: null,
+        importedAt: null,
+        transcription: null,
+      }];
+      testState.generatingTitles = ["meeting"];
+      render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: "录音记录" }));
+      const list = await screen.findByLabelText("录音列表");
+      expect(await within(list).findByRole("button", { name: /正在生成标题/ })).toBeInTheDocument();
+
+      await act(async () => {
+        testState.titleProgressListener?.({ recordingId: "meeting", generating: false });
+      });
+      expect(within(list).queryByRole("button", { name: /正在生成标题/ })).not.toBeInTheDocument();
+
+      testState.recordings = [{ ...testState.recordings[0], title: "预算复盘" }];
+      await act(async () => {
+        testState.titleListener?.({
+          recordingId: "meeting",
+          change: {
+            recording: testState.recordings[0],
+            previousTitle: "2026-12-04_09-30_会议录音",
+            previousSource: "default",
+          },
+          error: null,
+        });
+      });
+      await waitFor(() => expect(within(list).getByText("预算复盘")).toHaveClass("title-highlight"));
+      await act(async () => {
+        vi.advanceTimersByTime(1_300);
+      });
+      expect(within(list).getByText("预算复盘")).not.toHaveClass("title-highlight");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("announces an automatic title with undo and reports a failed one", async () => {
+    render(<App />);
+    await waitFor(() => expect(testState.titleListener).not.toBeNull());
+    const recording: RecordingItem = {
+      id: "meeting",
+      title: "预算复盘",
+      path: "C:\\Recordings\\预算复盘.ogg",
+      createdAt: "2026-12-04T00:00:00Z",
+      durationMs: 60_000,
+      sizeBytes: 10,
+      recovered: false,
+      origin: "captured",
+      sourceFileName: null,
+      sourceFormat: null,
+      importedAt: null,
+      transcription: null,
+    };
+    await act(async () => {
+      testState.titleListener?.({
+        recordingId: "meeting",
+        change: {
+          recording,
+          previousTitle: "2026-12-04_09-30_会议录音",
+          previousSource: "default",
+        },
+        error: null,
+      });
+    });
+    expect(await screen.findByText("已将录音重命名为「预算复盘」")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+    await waitFor(() => expect(api.restoreRecordingTitle).toHaveBeenCalledWith(
+      "meeting",
+      "2026-12-04_09-30_会议录音",
+      "default",
+    ));
+
+    await act(async () => {
+      testState.titleListener?.({ recordingId: "meeting", change: null, error: "模型没有返回可用的标题" });
+    });
+    expect(await screen.findByText("录音已转写，但自动生成标题失败：模型没有返回可用的标题")).toBeInTheDocument();
   });
 
   it("shows and deduplicates persistent recording faults received at runtime", async () => {

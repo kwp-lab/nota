@@ -33,6 +33,8 @@ use this index to find the specification that owns the behavior being changed.
    transcript after the end of a meeting from every transcript consumer.
    [`model-providers.md`](model-providers.md) — shared providers that own
    speech and text models, feature model selection, and migration.
+   [`recording-titles.md`](recording-titles.md) — generated recording titles,
+   title sources, and rename safety.
 8. [`design-system.md`](design-system.md) — product visual language, design
    tokens, typography, color, spacing, and component styling rules.
 9. [`diagnostic-logging.md`](diagnostic-logging.md) — local event format,

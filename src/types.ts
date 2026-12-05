@@ -149,6 +149,8 @@ export interface AppSettings {
   autoTranscribe: boolean;
   autoTranscribeHotwordListId?: string | null;
   aiDocumentModelId: string | null;
+  recordingTitleModelId?: string | null;
+  autoTitle?: boolean;
   hiddenCaptureExecutables: string[];
 }
 
@@ -229,7 +231,27 @@ export type ModelProviderKind = "dashScope" | "openAi" | "openAiCompatible" | "f
 
 export type ModelType = "speech" | "text";
 
-export type FeatureModel = "transcription" | "aiDocument";
+export type FeatureModel = "transcription" | "aiDocument" | "recordingTitle";
+
+/** Where a recording's title came from; only `default` titles are renamed automatically. */
+export type TitleSource = "default" | "ai" | "user";
+
+export interface TitleChange {
+  recording: RecordingItem;
+  previousTitle: string;
+  previousSource: TitleSource;
+}
+
+export interface TitleProgressEvent {
+  recordingId: string;
+  generating: boolean;
+}
+
+export interface RecordingTitleEvent {
+  recordingId: string;
+  change: TitleChange | null;
+  error: string | null;
+}
 
 export interface ProviderModel {
   id: string;
