@@ -644,14 +644,15 @@ impl AudioMixer {
                 self.system.prepend_silence_to(origin);
                 self.microphone.prepend_silence_to(origin);
                 self.aligned = true;
-            } else {
-                return (vec![0.0; FRAME_SAMPLES], 0.0, 0.0);
             }
         } else if !system_present || !microphone_present {
             self.aligned = true;
         }
         let system = self.system.frame();
         let microphone = self.microphone.frame();
+        // Idle loopback can deliver no packets. Once either stream starts,
+        // the mixer has already accounted for the other stream's silence.
+        self.aligned |= self.system.started || self.microphone.started;
         let system_level = rms(&system);
         let microphone_level = rms(&microphone);
 
@@ -908,6 +909,41 @@ mod tests {
             source_epoch: 0,
         });
         assert!(stream.input.iter().any(|sample| sample.abs() > 0.01));
+    }
+
+    #[test]
+    fn microphone_records_before_the_first_system_packet() {
+        let mut mixer = AudioMixer::new(AecMode::Auto, false);
+        let packet = |tick: u64, source_epoch| AudioPacket {
+            samples: vec![0.25; FRAME_SAMPLES],
+            sample_rate: SAMPLE_RATE,
+            timestamp_100ns: tick * 100_000,
+            device_position: None,
+            discontinuity: false,
+            source_epoch,
+        };
+
+        // Both clients are healthy, but idle loopback delivers no packets.
+        for tick in 0..100 {
+            mixer.push_microphone(packet(tick, 1));
+            let (mixed, system, microphone) = mixer.next_frame(true, true);
+            assert_eq!(system, 0.0);
+            if tick >= 10 {
+                assert!(microphone > 0.1);
+                assert!(rms(&mixed) > 0.1);
+            }
+        }
+
+        // Joining late must not replay the elapsed second as leading silence.
+        for tick in 100..120 {
+            mixer.push_microphone(packet(tick, 1));
+            mixer.push_system(packet(tick, 0));
+            let (_, system, microphone) = mixer.next_frame(true, true);
+            assert!(microphone > 0.1);
+            if tick >= 110 {
+                assert!(system > 0.1);
+            }
+        }
     }
 
     #[test]

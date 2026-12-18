@@ -552,7 +552,12 @@ scenarios on Windows 11:
     current scope, microphone, pause state, session, and Ogg file. Finally
     choose **Stop and save** and verify normal finalization. Repeat prompt layout
     checks at 100%, 150%, and 200% display scaling with enlarged system text.
-15. During one recording, switch between two physical microphones, disable the
+15. Select all system audio and the default microphone while no application
+    is playing audio. Speak before starting playback and again after pausing
+    and resuming with playback stopped. Verify the microphone meter responds
+    without switching devices and the saved file contains both speech intervals
+    and the intervening playback in order.
+    During one recording, switch between two physical microphones, disable the
     microphone, enable it again, and repeat a switch while paused. Confirm the
     same Ogg file remains active, meeting audio is not interrupted by stale
     microphone packets, the UI reflects the backend-selected device, AEC shows
