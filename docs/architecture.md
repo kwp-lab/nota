@@ -115,6 +115,22 @@ flowchart TD
 
 ### Recording Audio Levels
 
+At startup and after a mixer reset, a healthy loopback client may deliver
+no packets until playback begins. Each source can start as soon as its
+jitter buffer is ready. If both timestamps arrive before either source
+starts, the mixer aligns them with leading silence. Once one source starts,
+the other joins after buffering without adding the elapsed time again.
+
+~~~mermaid
+flowchart TD
+    A[Mixing begins or resumes] --> B{Both initial timestamps available?}
+    B -->|Yes| C[Align once to the earlier timestamp]
+    B -->|No| D{Either stream ready?}
+    D -->|No| B
+    D -->|Yes| E[Mix available audio with silence for missing frames]
+    C --> E
+~~~
+
 The mixer computes per-source RMS on each 10 ms frame before AEC and mixing.
 For `recording://levels`, the recording worker accumulates each source's
 highest frame RMS since the last approximately 100 ms publication, then

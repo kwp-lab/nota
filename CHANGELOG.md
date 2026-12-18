@@ -73,6 +73,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Fixed silent microphone audio and an inactive microphone meter when
+  recording all system audio before any application starts playback.
+
 - Renaming a recording to the name of another recording no longer replaces
   that recording's audio file; Nota now reports that the name is taken.
   Renaming is also refused while the recording is being transcribed, so a
