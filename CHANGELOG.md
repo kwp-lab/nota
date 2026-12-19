@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-19
+
 ### Added
 
 - Added AI recording titles. Choose a fast text model under 语音转写 → 录音标题
@@ -516,7 +518,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Added GitHub Actions workflows for continuous integration and tagged Windows releases.
 - Added English and Simplified Chinese README documentation.
 
-[Unreleased]: https://github.com/kwp-lab/nota/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/kwp-lab/nota/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/kwp-lab/nota/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/kwp-lab/nota/compare/8f70b3eeb069a74204c6b32488f28a8500a99074...v0.12.0
 [0.11.0]: https://github.com/kwp-lab/nota/compare/c08ed24def3f62e66141a27cadf9978e3101f462...8f70b3eeb069a74204c6b32488f28a8500a99074
 [0.10.0]: https://github.com/kwp-lab/nota/compare/1a2dd2af4a40c11f10b1c32759a8b24732e5ee31...c08ed24def3f62e66141a27cadf9978e3101f462
